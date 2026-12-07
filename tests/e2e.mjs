@@ -264,14 +264,25 @@ try {
         const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(
           el => !${JSON.stringify(label ?? '')} || el.textContent.trim() === ${JSON.stringify(label ?? '')});
         if (!el) return null;
-        el.scrollIntoView({ block: 'center' });
-        const r = el.getBoundingClientRect();
-        const x = r.x + r.width / 2, y = r.y + r.height / 2;
-        const hit = document.elementFromPoint(x, y);
-        return { x, y, hit: el.contains(hit) };
+        // Row actions only appear while pointing at the row: aim at the row first, like a real mouse.
+        const box = el.getClientRects().length ? el : el.closest('li') ?? el;
+        box.scrollIntoView({ block: 'center' });
+        const r = box.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
       })()`);
-      if (!at?.hit) return false;
-      const { x, y } = at;
+      if (!at) return false;
+      await A.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
+      await sleep(50);
+      const { x, y } = await A.eval(`(() => {
+        const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find(
+          el => !${JSON.stringify(label ?? '')} || el.textContent.trim() === ${JSON.stringify(label ?? '')});
+        const r = el.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      })()`);
+      await A.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      await sleep(50);
+      const hit = await A.eval(`[...document.querySelectorAll(${JSON.stringify(selector)})].some(el => el.contains(document.elementFromPoint(${x}, ${y})))`);
+      if (!hit) return false;
       await A.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
       await A.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
       return true;
@@ -279,7 +290,8 @@ try {
     await click('#results .chat-menu');
     await sleep(250);
     const labels = await A.eval("[...document.querySelectorAll('#sheet[open] #sheet-actions > *')].map(el => el.textContent.trim())");
-    check('mouse opens actions for the row', ['Mark unread', 'Copy link', 'Listen', 'Star (keeps it offline)'].every(l => labels.includes(l)), labels.join(', '));
+    check('mouse opens actions for the row', ['Mark unread', 'Copy link', 'Listen'].every(l => labels.includes(l)) &&
+      labels.some((l) => /^(Star \(keeps it offline\)|Unstar)$/.test(l)), labels.join(', '));
     const marked = await click('#sheet-actions button', 'Mark unread');
     await sleep(150);
     const focus = await A.eval("({ route: acv.S.route, active: document.activeElement.className, id: document.activeElement.dataset.id, open: document.querySelector('#sheet').open })");
@@ -292,6 +304,80 @@ try {
     const cleared = await click('#sheet-actions button', 'Mark read');
     await sleep(150);
     check('mouse marks the chat read again', cleared && !await unread() && await A.eval("acv.S.route === 'library'"));
+
+    // Desktop row: star and menu appear only while pointing at the row, so the title gets the width.
+    await A.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 900, y: 450 });
+    await A.eval('document.activeElement.blur()');
+    await sleep(100);
+    const hover = await A.eval(`(() => {
+      const li = document.querySelector('#results li'); const r = li.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, before: getComputedStyle(li.querySelector('.acts .chat-menu')).opacity,
+        title: li.querySelector('.t').getBoundingClientRect().width, row: r.width };
+    })()`);
+    await A.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hover.x, y: hover.y });
+    await sleep(100);
+    const shown = await A.eval(`getComputedStyle(document.querySelector('#results li .acts .chat-menu')).opacity`);
+    check('desktop row actions appear on hover; title uses most of the row', hover.before === '0' && shown === '1' && hover.title > hover.row * 0.75,
+      `opacity ${hover.before} → ${shown}; title ${Math.round(hover.title)} of ${Math.round(hover.row)} px`);
+
+    // Chat menus are grouped, and bookmarks are gone.
+    await A.eval(`location.hash = '#/c/${ids.recent[0]}'`);
+    await sleep(600);
+    await A.eval(`document.querySelector('.conv:not([hidden]) .msg [data-act="menu"]').click()`);
+    await sleep(200);
+    const sheet = await A.eval(`({ groups: [...document.querySelectorAll('#sheet-actions h3')].map(h => h.textContent),
+      text: document.querySelector('#sheet-actions').textContent })`);
+    await A.eval(`document.querySelector('#sheet').close()`);
+    check('message menu is grouped, without bookmarks', sheet.groups.join() === 'Listen,Copy' && !/bookmark/i.test(sheet.text), JSON.stringify(sheet));
+
+    // Filter chips all carry counts; Unread offers "Mark all read" with Undo.
+    const three = ids.recent.slice(0, 3);
+    await A.eval(`(() => { for (const id of ${JSON.stringify(three)}) acv.setField(id, 'read', { u: 0, m: 1 }); location.hash = '#/?f=unread'; })()`);
+    await sleep(500);
+    const counts = await A.eval(`[...document.querySelectorAll('#filters button')].map(b => b.querySelector('.count').textContent)`);
+    check('every filter chip shows a count', counts.every((c) => /^[\d,]+$/.test(c)), counts.join(' '));
+    const unreadIds = () => A.eval(`acv.S.entries.filter(e => acv.unreadOf(e) > 0).map(e => e.id)`);
+    const before = await unreadIds();
+    await click('#mark-all-read');
+    await sleep(200);
+    const after = await unreadIds();
+    await click('#toast button', 'Undo');
+    await sleep(200);
+    const undone = await unreadIds();
+    check('Unread: mark all read, then Undo restores them', before.length >= 3 && after.length === 0 && undone.length === before.length,
+      `${before.length} → ${after.length} → ${undone.length}`);
+    await A.eval(`(() => { for (const id of acv.S.entries.filter(e => acv.unreadOf(e) > 0).map(e => e.id)) acv.setField(id, 'read', { u: acv.S.byId.get(id).n - 1 }); })()`);
+
+    // Starred: drag the row itself (no handle) with a mouse; a drop doesn't open the chat.
+    await A.eval(`(() => { ${JSON.stringify(three)}.forEach((id, i) => acv.setField(id, 'star', 1e12 - i)); location.hash = '#/?f=starred'; })()`);
+    await sleep(500);
+    const starOrder = () => A.eval(`[...document.querySelectorAll('#results .row')].map(r => r.dataset.id)`);
+    const order0 = await starOrder();
+    const pts = await A.eval(`[...document.querySelectorAll('#results .row')].map(r => { const b = r.getBoundingClientRect(); return { x: b.x + 60, y: b.y + b.height / 2 }; })`);
+    await A.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...pts[0], button: 'left', clickCount: 1 });
+    for (let k = 1; k <= 10; k++) await A.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pts[0].x, y: pts[0].y + (pts[2].y - pts[0].y + 10) * k / 10, button: 'left', buttons: 1 });
+    await A.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pts[0].x, y: pts[2].y + 10, button: 'left', clickCount: 1 });
+    await sleep(400);
+    const order1 = await starOrder();
+    check('Starred: mouse drags a row to reorder, drop stays in the library', order1[2] === order0[0] && await A.eval("acv.S.route === 'library'"),
+      `${order0.slice(0, 3).map((x) => x.slice(0, 6))} → ${order1.slice(0, 3).map((x) => x.slice(0, 6))}`);
+
+    // Touch: press and hold, then drag. A quick vertical move scrolls instead.
+    await A.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 915, deviceScaleFactor: 2.6, mobile: true });
+    await A.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+    await sleep(300);
+    const tp = await A.eval(`[...document.querySelectorAll('#results .row')].map(r => { const b = r.getBoundingClientRect(); return { x: b.x + 60, y: b.y + b.height / 2 }; })`);
+    const touch = (type, touchPoints = []) => A.send('Input.dispatchTouchEvent', { type, touchPoints });
+    await touch('touchStart', [tp[2]]);
+    await sleep(500);
+    for (let k = 1; k <= 10; k++) await touch('touchMove', [{ x: tp[2].x, y: tp[2].y + (tp[0].y - tp[2].y - 10) * k / 10 }]);
+    await touch('touchEnd');
+    await sleep(400);
+    const order2 = await starOrder();
+    check('Starred: touch press-and-hold drags a row', order2[0] === order1[2] && await A.eval("acv.S.route === 'library'"),
+      `${order1.slice(0, 3).map((x) => x.slice(0, 6))} → ${order2.slice(0, 3).map((x) => x.slice(0, 6))}`);
+    await A.eval(`(() => { for (const id of ${JSON.stringify(three)}) acv.setField(id, 'star', false); })()`);
+    await A.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     await A.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 915, deviceScaleFactor: 2.6, mobile: true });
   }
 
@@ -404,16 +490,16 @@ try {
       await A.open(id);
       await B.open(id);
       // B edits first (older), A edits later (newer). B syncs last: A's newer edit must still win.
-      await B.eval(`acv.setField('${id}', 'bookmarks', [{ m: 0, t: Date.now(), p: 'from B' }])`);
+      await B.eval(`acv.setField('${id}', 'highlights', [{ m: 0, t: Date.now(), q: 'from B' }])`);
       await sleep(30);
-      await A.eval(`acv.setField('${id}', 'bookmarks', [{ m: 1, t: Date.now(), p: 'from A' }])`);
+      await A.eval(`acv.setField('${id}', 'highlights', [{ m: 1, t: Date.now(), q: 'from A' }])`);
       await A.eval(`acv.syncNow()`);
       await B.eval(`acv.syncNow()`);
       await A.eval(`acv.syncNow()`);
-      const a = await A.eval(`acv.field('${id}', 'bookmarks')?.[0]?.p`);
-      const b = await B.eval(`acv.field('${id}', 'bookmarks')?.[0]?.p`);
+      const a = await A.eval(`acv.field('${id}', 'highlights')?.[0]?.q`);
+      const b = await B.eval(`acv.field('${id}', 'highlights')?.[0]?.q`);
       check('sync: last user edit wins on both devices', a === 'from A' && b === 'from A', `A=${a} B=${b}`);
-      await A.eval(`acv.setField('${id}', 'bookmarks', [])`);
+      await A.eval(`acv.setField('${id}', 'highlights', [])`);
       await A.eval(`acv.syncNow()`);
     } finally { await B.close(); }
   }

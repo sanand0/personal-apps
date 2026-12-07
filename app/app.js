@@ -37,9 +37,9 @@ const S = {
   syncCursor: 0,
   lastSync: 0,
   syncFails: 0,
-  /** @type {Map<string, any>} */ feedModels: new Map(),
   lastQuery: { q: '', hits: /** @type {number[] | null} */ (null) },
   shown: PAGE,
+  filter: 'all',
   route: '',
   /** @type {string[]} */ recent: [],
 };
@@ -69,16 +69,24 @@ const srcName = (/** @type {string} */ s) => SOURCES[s] ?? s;
 const icon = (/** @type {string} */ name) => `<svg class="i"><use href="icons.svg#${name}"/></svg>`;
 const updatedAt = (/** @type {any} */ e) => e.updated || e.mtime;
 
-function toast(/** @type {string} */ msg, ms = 1800) {
+/** A short status message, optionally with one action (e.g. Undo), which keeps it up longer. */
+function toast(/** @type {string} */ msg, ms = 1800, /** @type {[string, () => any]=} */ action) {
   const t = $('#toast');
   t.textContent = msg;
+  if (action) {
+    const b = document.createElement('button');
+    b.textContent = action[0];
+    b.addEventListener('click', () => { t.hidden = true; action[1](); }, { once: true });
+    t.append(b);
+    ms = Math.max(ms, 6000);
+  }
   t.hidden = false;
   clearTimeout(Number(t.dataset.timer));
   t.dataset.timer = String(setTimeout(() => (t.hidden = true), ms));
 }
 
 // ------------------------------------------------------------------ reading state (synced)
-const SYNCED = new Set(['pos', 'read', 'expand', 'details', 'bookmarks', 'highlights', 'opened', 'mode', 'star']);
+const SYNCED = new Set(['pos', 'read', 'expand', 'details', 'highlights', 'opened', 'mode', 'star']);
 
 function stateOf(/** @type {string} */ id) {
   let rec = S.states.get(id);
@@ -122,7 +130,6 @@ function starKey(/** @type {string} */ id) {
   return !s?.v ? 0 : typeof s.v === 'number' ? s.v : s.t || 1;
 }
 const byStarKey = (/** @type {any} */ a, /** @type {any} */ b) => starKey(b.id) - starKey(a.id);
-const isUpdated = (/** @type {any} */ e) => unreadOf(e) > 0 || (field(e.id, 'opened') ?? Infinity) < e.mtime;
 
 // ------------------------------------------------------------------ sync
 async function syncNow() {
@@ -181,7 +188,7 @@ async function syncNow() {
 function onRemoteState(/** @type {Set<string>} */ ids) {
   for (const id of ids) {
     const view = S.views.get(id);
-    if (view) { applyBookmarks(view); applyHighlights(view); }
+    if (view) applyHighlights(view);
   }
   if ([...ids].some(isStarred)) prefetch();
   renderRecent();
@@ -411,7 +418,7 @@ function buildView(/** @type {string} */ id, /** @type {any} */ model) {
   // LRU: drop the least recently shown views beyond MAX_VIEWS.
   if (S.views.size > MAX_VIEWS) for (const [k, v] of S.views) {
     if (S.views.size <= MAX_VIEWS) break;
-    if (v !== S.cur && k !== id) { v.el.remove(); S.views.delete(k); }
+    if (v !== S.cur && k !== id) { v.el.remove(); S.views.delete(k); hlRanges.delete(k); }
   }
   return view;
 }
@@ -436,7 +443,6 @@ function updateView(/** @type {View} */ view, /** @type {any} */ model) {
   derive(view);
   applyMode(view);
   markNew(view);
-  applyBookmarks(view);
   applyHighlights(view);
   if (anchor && anchor.m >= k) restoreAnchor(view, anchor);
   const added = model.msgs.length - old.length;
@@ -763,7 +769,6 @@ async function openConv(/** @type {string} */ id, /** @type {{m?: number}} */ { 
   setField(id, 'opened', now());
   applyMode(view);
   markNew(view);
-  applyBookmarks(view);
   applyHighlights(view);
   const pos = field(id, 'pos');
   if (m !== undefined) { deepLinked = true; jumpTo(view, m, { open: true, flash: true }); view.back.length = 0; }
@@ -825,17 +830,7 @@ function showPill(/** @type {View} */ view, /** @type {string} */ text, /** @typ
 }
 const hidePill = () => { $('#pill').hidden = true; };
 
-// ------------------------------------------------------------------ bookmarks & highlights
-function applyBookmarks(/** @type {View} */ view) {
-  const marks = new Set((field(view.id, 'bookmarks') ?? []).map((/** @type {any} */ b) => b.m));
-  for (const el of $$('.msg', view.el)) {
-    const on = marks.has(Number(el.dataset.i));
-    const has = el.querySelector('.mh > .bm');
-    if (on && !has) el.querySelector('.mh-toggle')?.insertAdjacentHTML('afterend', `<span class="bm" title="Bookmarked">${icon('bookmark')}</span>`);
-    if (!on && has) has.remove();
-  }
-}
-
+// ------------------------------------------------------------------ highlights
 const hlRanges = new Map(); // view id → Range[]
 /** Highlights use the CSS Custom Highlight API: no DOM changes, so Read Aloud / selection / Find are unaffected. */
 function applyHighlights(/** @type {View} */ view) {
@@ -871,19 +866,7 @@ function findText(/** @type {Element} */ root, /** @type {string} */ q) {
   return r;
 }
 
-function toggleBookmark(/** @type {View} */ view, /** @type {number} */ i) {
-  const list = [...(field(view.id, 'bookmarks') ?? [])];
-  const k = list.findIndex((b) => b.m === i);
-  if (k >= 0) list.splice(k, 1);
-  else list.push({ m: i, t: now(), p: view.model.msgs[i].preview.slice(0, 160) });
-  setField(view.id, 'bookmarks', list);
-  applyBookmarks(view);
-  toast(k >= 0 ? 'Bookmark removed' : 'Bookmarked');
-}
-
 // ------------------------------------------------------------------ copy helpers
-const msgText = (/** @type {Element} */ el) =>
-  [...(el.querySelector('.body')?.children ?? [])].filter((c) => c.tagName !== 'DETAILS').map((c) => c.textContent?.trim()).join('\n\n');
 const deepLink = (/** @type {string} */ id, /** @type {number} */ i) => `${location.origin}/chats/#/c/${id}?m=${i}`;
 
 /** The prompt + all responses of the turn containing message i. */
@@ -901,11 +884,14 @@ async function copy(/** @type {string} */ text, what = 'Copied') {
 }
 
 // ------------------------------------------------------------------ sheet (message & conversation menus)
-/** @param {string} title @param {[string, string, () => any, string?][]} actions [icon, label, handler, href] */
+/** @typedef {[string, string, () => any, string?]} Action [icon, label, handler, href] */
+/** @param {string} title @param {(Action | string)[]} actions a string starts a labelled group */
 function openSheet(title, actions) {
   $('#sheet-title').textContent = title;
   const box = $('#sheet-actions');
-  box.replaceChildren(...actions.map(([ic, label, fn, href]) => {
+  box.replaceChildren(...actions.map((a) => {
+    if (typeof a === 'string') return Object.assign(document.createElement('h3'), { textContent: a });
+    const [ic, label, fn, href] = a;
     const el = document.createElement(href ? 'a' : 'button');
     if (href) Object.assign(el, { href, target: '_blank', rel: 'noopener noreferrer' });
     el.innerHTML = icon(ic);
@@ -925,22 +911,20 @@ function msgMenu(/** @type {View} */ view, /** @type {number} */ i) {
     const raw = await getRaw(view.id);
     return model.msgs.slice(a, b).map((x, k) => `## ${x.role === 'user' ? 'User' : srcName(model.source)}\n\n${raw.md[a + k]}`).join('\n\n');
   };
-  const pairText = () => $$('.msg', view.el).slice(a, b).map((x) => `${x.classList.contains('u') ? 'Me' : srcName(model.source)}:\n${msgText(x)}`).join('\n\n');
-  const marked = (field(view.id, 'bookmarks') ?? []).some((/** @type {any} */ x) => x.m === i);
   const open = el.classList.contains('open');
+  // Plain text: Select text, then copy (or use the selection bar).
   openSheet(`${m.role === 'user' ? 'Prompt' : 'Response'} ${i + 1} · ${minutes(m.words)}`, [
     [open ? 'chevrons-down-up' : 'chevrons-up-down', open ? 'Collapse' : 'Expand', () => toggleMsg(view, i, !open)],
-    ['text-select', 'Select text', () => selectMsg(el)],
-    ['headphones', 'Listen to this', () => openListen(view.id, 'one', i)],
-    ['headphones', 'Listen from here', () => openListen(view.id, 'from', i)],
-    ['bookmark', marked ? 'Remove bookmark' : 'Bookmark', () => toggleBookmark(view, i)],
-    ['link', 'Copy link', () => copy(deepLink(view.id, i), 'Link copied')],
-    ['copy', 'Copy Markdown', async () => copy((await getRaw(view.id)).md[i], 'Markdown copied')],
-    ['clipboard-copy', 'Copy text', () => copy(msgText(el), 'Text copied')],
-    ['copy', 'Copy prompt + reply (Markdown)', async () => copy(await pairMd(), 'Prompt + reply copied')],
-    ['clipboard-copy', 'Copy prompt + reply (text)', () => copy(pairText(), 'Prompt + reply copied')],
     ['arrow-up-to-line', 'Top of message', () => restoreAnchor(view, { m: i, b: -1, f: 0 })],
     ['arrow-down-to-line', 'End of message', () => scrollToEnd(el)],
+    ['text-select', 'Select text', () => selectMsg(el)],
+    'Listen',
+    ['headphones', 'This message', () => openListen(view.id, 'one', i)],
+    ['headphones', 'From here', () => openListen(view.id, 'from', i)],
+    'Copy',
+    ['copy', 'Markdown', async () => copy((await getRaw(view.id)).md[i], 'Markdown copied')],
+    ['copy', 'Prompt + reply', async () => copy(await pairMd(), 'Prompt + reply copied')],
+    ['link', 'Link', () => copy(deepLink(view.id, i), 'Link copied')],
   ]);
 }
 
@@ -960,17 +944,18 @@ function selectMsg(/** @type {HTMLElement} */ el) {
   sel?.addRange(r);
 }
 
-/** @returns {[string, string, () => any, string?][]} */
+/** Actions on a whole chat, shared by the library row menu and the reader's menu. */
 function chatActions(/** @type {string} */ id, /** @type {string} */ source, /** @type {string | undefined} */ url) {
   const entry = S.byId.get(id);
   const starred = isStarred(id);
   const unread = !!entry && unreadOf(entry) > 0;
-  const actions = /** @type {[string, string, () => any, string?][]} */ ([
-    [unread ? 'check-check' : 'mail', unread ? 'Mark read' : 'Mark unread', () => markRead(id, unread)],
+  /** @type {Action[]} */
+  const actions = [
     [starred ? 'star-off' : 'star', starred ? 'Unstar' : 'Star (keeps it offline)', () => toggleStar(id)],
-    ['link', 'Copy link', () => copy(`${location.origin}/chats/#/c/${id}`, 'Link copied')],
-  ]);
+    [unread ? 'check-check' : 'mail', unread ? 'Mark read' : 'Mark unread', () => markRead(id, unread)],
+  ];
   if (url) actions.push(['external-link', `Continue in ${srcName(source)}`, () => {}, url]);
+  actions.push(['link', 'Copy link', () => copy(`${location.origin}/chats/#/c/${id}`, 'Link copied')]);
   return actions;
 }
 
@@ -981,25 +966,36 @@ function convMenu() {
   const { m: mode, r: results } = modeOf(id);
   openSheet(model.title || 'Chat', [
     ...chatActions(id, model.source, model.url || S.byId.get(id)?.url),
+    'View',
     ['sparkles', results ? 'Show everything' : 'Results only', () => setMode(mode, !results)],
     ['refresh-cw', 'Check for updates', () => checkForUpdate(id, true)],
-    ['highlighter', 'Saved & highlights', () => { location.hash = '#/saved'; }],
-    ['keyboard', 'Keyboard shortcuts', () => /** @type {HTMLDialogElement} */ ($('#help-dialog')).showModal()],
     ['settings', 'Reading settings', openSettings],
+    ['keyboard', 'Keyboard shortcuts', () => /** @type {HTMLDialogElement} */ ($('#help-dialog')).showModal()],
   ]);
 }
 
 
-function markRead(/** @type {string} */ id, /** @type {boolean} */ read) {
+function markRead(/** @type {string} */ id, /** @type {boolean} */ read, quiet = false) {
   const e = S.byId.get(id);
   if (!e) return;
   const u = field(id, 'read')?.u ?? e.n - 1;
   setField(id, 'read', read ? { u: e.n - 1 } : { u: Math.min(u, e.n - 2), m: 1 });
   const view = S.views.get(id);
   if (view && read) { view.upto = e.n - 1; markNew(view); if (view === S.cur) hidePill(); }
-  toast(read ? 'Marked read' : 'Marked unread');
+  if (!quiet) toast(read ? 'Marked read' : 'Marked unread');
   renderRecent();
   scheduleLibrary();
+}
+
+/** Mark many chats read at once, with Undo (restores each chat's previous read point). */
+function markAllRead(/** @type {string[]} */ ids) {
+  const before = ids.map((id) => [id, field(id, 'read')]);
+  for (const id of ids) markRead(id, true, true);
+  toast(`Marked ${fmt(ids.length)} chat${ids.length === 1 ? '' : 's'} read`, 0, ['Undo', () => {
+    for (const [id, r] of before) if (r) setField(id, 'read', r);
+    renderRecent();
+    scheduleLibrary();
+  }]);
 }
 
 async function toggleStar(/** @type {string} */ id) {
@@ -1029,32 +1025,55 @@ function placeStar(/** @type {string} */ id, /** @type {string[]} */ ids) {
   else setField(id, 'star', key);
 }
 
-// Drag to reorder the Starred list. Other rows slide apart to open a gap exactly where the row will land;
-// near the list's top/bottom edges it auto-scrolls, faster the deeper (and longer) you hold.
+// Drag to reorder the Starred list. The row itself is the handle: a mouse drags once it moves a few pixels,
+// a finger after a short press-and-hold (so a plain swipe still scrolls or marks read). Other rows slide apart
+// to open a gap exactly where the row will land; near the list's top/bottom edges it auto-scrolls, faster the
+// deeper (and longer) you hold.
 /** @type {any} */ let drag = null;
-function startDrag(/** @type {HTMLElement} */ grip, /** @type {PointerEvent} */ ev) {
-  if (drag || ev.button > 0) return;
-  ev.preventDefault();
+/** @type {{li: HTMLElement, ev: PointerEvent, timer: number} | null} */ let press = null;
+let dragEndedAt = 0;
+const HOLD_MS = 350, SLOP = 8;
+const reorderable = () => $('#results').classList.contains('manual');
+
+function pressRow(/** @type {PointerEvent} */ ev) {
+  const t = /** @type {HTMLElement} */ (ev.target);
+  if (drag || ev.button > 0 || !ev.isPrimary || !reorderable() || !t.closest('.row')) return;
+  const li = /** @type {HTMLElement} */ (t.closest('li'));
+  press = { li, ev, timer: 0 };
+  if (ev.pointerType === 'touch') press.timer = setTimeout(() => { if (press) startDrag(press.li, press.ev); }, HOLD_MS);
+}
+function cancelPress() {
+  if (press) clearTimeout(press.timer);
+  press = null;
+}
+function startDrag(/** @type {HTMLElement} */ li, /** @type {PointerEvent} */ ev) {
+  cancelPress();
   const scroller = $('#library');
-  const items = $$('#results > li').filter((li) => li.querySelector('.grip'));
-  const li = /** @type {HTMLElement} */ (grip.closest('li'));
+  const items = $$('#results > li').filter((x) => x.querySelector('.row'));
   const from = items.indexOf(li);
+  if (from < 0) return;
   const contentY = (/** @type {number} */ y) => y - scroller.getBoundingClientRect().top + scroller.scrollTop;
   drag = {
-    grip, li, items, from, to: from, scroller, contentY, pointerId: ev.pointerId,
+    li, items, from, to: from, scroller, contentY, pointerId: ev.pointerId,
     h: li.offsetHeight, tops: items.map((x) => x.offsetTop), heights: items.map((x) => x.offsetHeight),
     y0: contentY(ev.clientY), clientY: ev.clientY, held: 0, last: performance.now(), raf: 0,
   };
-  try { grip.setPointerCapture(ev.pointerId); } catch { /* synthetic events */ }
+  try { li.setPointerCapture(ev.pointerId); } catch { /* synthetic events */ }
   // A dashed slot marks exactly where the row will land (positioned in #library's scroll coordinates, like offsetTop).
   drag.slot = Object.assign(document.createElement('li'), { className: 'drop-slot' });
   Object.assign(drag.slot.style, { top: `${drag.tops[from]}px`, left: `${li.offsetLeft}px`, width: `${li.offsetWidth}px`, height: `${drag.h}px` });
   $('#results').append(drag.slot);
   $('#results').classList.add('dragging');
   li.classList.add('lifted');
+  navigator.vibrate?.(10);
   drag.raf = requestAnimationFrame(dragFrame);
 }
 function dragMove(/** @type {PointerEvent} */ ev) {
+  if (press && !drag && ev.pointerId === press.ev.pointerId) {
+    const moved = Math.hypot(ev.clientX - press.ev.clientX, ev.clientY - press.ev.clientY);
+    // Touch: moving before the hold completes is a scroll or swipe. Mouse: moving is the drag.
+    if (moved > SLOP) press.ev.pointerType === 'touch' ? cancelPress() : startDrag(press.li, press.ev);
+  }
   if (!drag || ev.pointerId !== drag.pointerId) return;
   drag.clientY = ev.clientY;
   layoutDrag();
@@ -1103,10 +1122,12 @@ function dragFrame(/** @type {number} */ t) {
   d.raf = requestAnimationFrame(dragFrame);
 }
 function endDrag(/** @type {boolean} */ commit) {
+  cancelPress();
   const d = drag;
   if (!d) return;
+  dragEndedAt = performance.now(); // the click that follows a drop must not open the chat
   cancelAnimationFrame(d.raf);
-  try { d.grip.releasePointerCapture(d.pointerId); } catch { /* already released */ }
+  try { d.li.releasePointerCapture(d.pointerId); } catch { /* already released */ }
   const to = commit ? d.to : d.from;
   // Settle the row into its gap, then re-render in the new order.
   let settle = 0;
@@ -1120,7 +1141,7 @@ function endDrag(/** @type {boolean} */ commit) {
     d.slot.remove();
     $('#results').classList.remove('dragging');
     if (to !== d.from) {
-      const ids = d.items.map((/** @type {HTMLElement} */ x) => /** @type {HTMLElement} */ (x.querySelector('.grip')).dataset.id);
+      const ids = d.items.map((/** @type {HTMLElement} */ x) => /** @type {HTMLElement} */ (x.querySelector('.row')).dataset.id);
       const [id] = ids.splice(d.from, 1);
       ids.splice(to, 0, id);
       placeStar(id, ids);
@@ -1129,10 +1150,9 @@ function endDrag(/** @type {boolean} */ commit) {
   };
   matchMedia('(prefers-reduced-motion: reduce)').matches ? done() : setTimeout(done, 170);
 }
-/** Keyboard: arrows on the grip move the chat one place. */
-function nudgeStar(/** @type {HTMLElement} */ grip, /** @type {number} */ step) {
-  const ids = $$('#results .grip').map((g) => /** @type {string} */ (g.dataset.id));
-  const id = /** @type {string} */ (grip.dataset.id);
+/** Keyboard: Alt+↑/↓ on a focused row moves the chat one place. */
+function nudgeStar(/** @type {string} */ id, /** @type {number} */ step) {
+  const ids = $$('#results .row').map((r) => /** @type {string} */ (r.dataset.id));
   const k = ids.indexOf(id);
   const to = Math.max(0, Math.min(ids.length - 1, k + step));
   if (to === k) return;
@@ -1140,7 +1160,7 @@ function nudgeStar(/** @type {HTMLElement} */ grip, /** @type {number} */ step) 
   ids.splice(to, 0, id);
   placeStar(id, ids);
   renderLibrary();
-  /** @type {HTMLElement | null} */ ($(`#results .grip[data-id="${CSS.escape(id)}"]`))?.focus();
+  /** @type {HTMLElement | null} */ ($(`#results .row[data-id="${CSS.escape(id)}"]`))?.focus();
 }
 
 // ------------------------------------------------------------------ listen
@@ -1171,6 +1191,7 @@ function bindRowSwipes(/** @type {HTMLElement} */ list) {
   });
   list.addEventListener('pointermove', (e) => {
     if (!swipe || e.pointerId !== swipe.id || !swipe.row.isConnected) return;
+    if (drag) { swipe = null; return; }
     const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
     if (!suppressClick) {
       if (Math.hypot(dx, dy) < 12) return;
@@ -1209,16 +1230,17 @@ function scheduleLibrary() {
 
 function focusChatMenu(/** @type {string} */ id) {
   if (!$('#library').getClientRects().length) return;
-  const menu = $(`#results .chat-menu[data-id="${CSS.escape(id)}"]`) ?? $('#filters button[aria-pressed="true"]');
-  menu.focus({ preventScroll: true });
+  const menu = $(`#results .chat-menu[data-id="${CSS.escape(id)}"]`);
+  // On desktop the menu button shows only while its row has hover or focus: focus the row first to reveal it.
+  menu?.closest('li')?.querySelector('.row')?.focus({ preventScroll: true });
+  (menu ?? $('button[data-f][aria-pressed="true"]')).focus({ preventScroll: true });
 }
 
 function filterFn(/** @type {string} */ f) {
   switch (f) {
     case 'unread': return (/** @type {any} */ e) => unreadOf(e) > 0;
-    case 'updated': return isUpdated;
     case 'starred': return (/** @type {any} */ e) => isStarred(e.id);
-    case 'saved': return (/** @type {any} */ e) => field(e.id, 'bookmarks')?.length || field(e.id, 'highlights')?.length;
+    case 'highlights': return (/** @type {any} */ e) => field(e.id, 'highlights')?.length > 0;
     case 'offline': return (/** @type {any} */ e) => S.cached.has(e.id);
     case 'chatgpt': case 'claude': return (/** @type {any} */ e) => e.source === f;
     default: return null;
@@ -1233,7 +1255,21 @@ const SORTS = {
   n: (/** @type {any} */ a, /** @type {any} */ b) => b.n - a.n,
 };
 
-function currentFilter() { return $('#filters [aria-pressed="true"]')?.dataset.f ?? 'all'; }
+/** Filters: the chips, plus "offline", which is a toggle in the status footer. */
+const FILTERS = ['all', 'starred', 'unread', 'highlights', 'offline', 'chatgpt', 'claude'];
+const currentFilter = () => S.filter;
+function setFilter(/** @type {string} */ f) {
+  S.filter = FILTERS.includes(f) ? f : f === 'updated' ? 'unread' : 'all'; // "updated" was merged into "unread"
+  for (const b of $$('button[data-f]')) b.setAttribute('aria-pressed', String(b.dataset.f === S.filter));
+}
+/** Apply a filter. In the library it stays in the URL; elsewhere, `show` opens the library (keys), else it filters in place. */
+function applyFilter(/** @type {string} */ f, show = false) {
+  setFilter(f);
+  S.shown = PAGE;
+  if (S.route === 'library') { renderLibrary(); history.replaceState(null, '', libraryUrl()); }
+  else if (show) location.hash = libraryUrl();
+  else renderLibrary();
+}
 
 /** Fuzzy search; narrows from the previous results while the query only grows (type-ahead). */
 function searchIndices(/** @type {string} */ q) {
@@ -1259,7 +1295,7 @@ function renderLibrary() {
   const manual = f === 'starred' && !q;
   const sortEl = /** @type {HTMLSelectElement} */ ($('#sort'));
   sortEl.disabled = manual;
-  sortEl.title = manual ? 'Starred chats are in your order: drag ⠿ to rearrange' : '';
+  sortEl.title = manual ? 'Starred chats are in your order: drag a chat to move it' : '';
   $('#results').classList.toggle('manual', manual);
   const keep = filterFn(f);
   const order = SORTS[/** @type {keyof typeof SORTS} */ (sort)] ?? SORTS.updated;
@@ -1280,15 +1316,20 @@ function renderLibrary() {
   const note = q && fuzzy && sort !== 'relevance' && list.length
     ? `<li class="note">No title contains all of those words. Closest matches:</li>` : '';
   const menuId = document.activeElement?.matches('#results .chat-menu') ? /** @type {HTMLElement} */ (document.activeElement).dataset.id : null;
-  $('#results').innerHTML = note + shown.map((e, k) => rowHtml(e, q, fuzzy, k === 0 && q ? ' sel' : '', e.id === curId, false, manual)).join('') ||
+  $('#results').innerHTML = note + shown.map((e, k) => rowHtml(e, q, fuzzy, k === 0 && q ? ' sel' : '', e.id === curId)).join('') ||
     `<li class="empty">${S.entries.length ? 'No matches.' : 'Loading the index…'}</li>`;
   if (menuId) focusChatMenu(menuId);
   /** @type {HTMLButtonElement} */ ($('#more-results')).hidden = manual || list.length <= S.shown;
   $('#more-results').textContent = `Show more (${fmt(list.length - S.shown)})`;
-  const unread = S.entries.filter((e) => unreadOf(e) > 0).length;
-  $('#filters [data-f="unread"] .count').textContent = unread ? String(unread) : '';
-  $('#feed-link .count').textContent = unread ? String(unread) : '';
-  /** @type {HTMLInputElement} */ ($('#q')).placeholder = `Search ${fmt(S.entries.length)} chats`;
+  for (const b of $$('#filters button')) {
+    const fn = filterFn(b.dataset.f ?? '');
+    /** @type {HTMLElement} */ ($('.count', b)).textContent = fmt(fn ? S.entries.filter(fn).length : S.entries.length);
+  }
+  // Unread: catch up in bulk. Acts on what's listed, so a search narrows it.
+  const unread = f === 'unread' ? list.map((e) => e.id) : [];
+  $('#list-actions').hidden = !unread.length;
+  $('#mark-all-read').textContent = `Mark ${unread.length === 1 ? '1 chat' : `all ${fmt(unread.length)}`} read`;
+  /** @type {HTMLButtonElement} */ ($('#mark-all-read')).onclick = () => markAllRead(unread);
   document.body.dataset.searchMs = (performance.now() - t0).toFixed(1);
 }
 
@@ -1305,7 +1346,8 @@ function markHits(/** @type {string} */ text, /** @type {Set<number>} */ hits) {
   return out;
 }
 
-function rowHtml(/** @type {any} */ e, /** @type {string} */ q, /** @type {boolean} */ fuzzy, /** @type {string} */ sel, /** @type {boolean} */ current, opened = false, grip = false) {
+/** A library row. The source is the row's tint (and its tooltip); star and menu appear on hover where there is one. */
+function rowHtml(/** @type {any} */ e, /** @type {string} */ q, /** @type {boolean} */ fuzzy, /** @type {string} */ sel, /** @type {boolean} */ current, opened = false) {
   const title = e.title || e.file;
   const t = !q ? escapeHtml(title) : markHits(title, fuzzy ? new Set(highlights(q, prepare([title])[0])) : exactHighlights(q, title));
   const unread = unreadOf(e);
@@ -1313,14 +1355,13 @@ function rowHtml(/** @type {any} */ e, /** @type {string} */ q, /** @type {boole
   const progress = r && e.n > 1 ? `<progress max="${e.n}" value="${Math.min(e.n, (r.u ?? -1) + 1)}"></progress>` : '';
   const starred = isStarred(e.id);
   const flags = (S.cached.has(e.id) ? `<span title="Available offline">⬇</span>` : '') +
-    (field(e.id, 'bookmarks')?.length || field(e.id, 'highlights')?.length ? `<span class="flag" title="Bookmarks / highlights"><svg class="i"><use href="icons.svg#bookmark"/></svg></span>` : '');
+    (field(e.id, 'highlights')?.length ? `<span class="flag" title="Has highlights">${icon('highlighter')}</span>` : '');
   const star = `<button class="star${starred ? ' on' : ''}" data-id="${escapeHtml(e.id)}" aria-pressed="${starred}" title="${starred ? 'Unstar' : 'Star (keeps it offline)'}" aria-label="Star"><svg class="i"><use href="icons.svg#star"/></svg></button>`;
   const menu = opened ? '' : `<button class="icon-btn chat-menu" data-id="${escapeHtml(e.id)}" title="Chat actions" aria-label="Actions for ${escapeHtml(title)}" aria-haspopup="dialog">${icon('ellipsis-vertical')}</button>`;
-  const html = `<li><a class="row src-${e.source}${unread ? ' unread' : ''}${sel}${current ? ' current' : ''}" href="#/c/${encodeURIComponent(e.id)}" data-id="${escapeHtml(e.id)}">` +
-    `<span class="src" title="${srcName(e.source)}">${badge(e.source)}</span><span class="t">${t}</span>` +
-    (unread ? `<span class="badge" title="Unread messages">${unread} new</span>` : '<span></span>') +
-    `<span class="m"><span>${opened ? `read ${rel(field(e.id, 'opened'))}` : rel(updatedAt(e))}</span><span>${e.n} msg${e.n > 1 ? 's' : ''}</span><span>${bytes(e.size)}</span>${flags}</span>${progress}</a>${star}${menu}</li>`;
-  return grip ? html.replace('<li>', `<li><button class="grip" data-id="${escapeHtml(e.id)}" title="Drag to reorder (or focus and use ↑ ↓)" aria-label="Reorder"><svg class="i"><use href="icons.svg#grip-vertical"/></svg></button>`) : html;
+  return `<li class="src-${e.source}"><a class="row${unread ? ' unread' : ''}${sel}${current ? ' current' : ''}" href="#/c/${encodeURIComponent(e.id)}" data-id="${escapeHtml(e.id)}" title="${srcName(e.source)}" draggable="false">` +
+    `<span class="t">${t}</span>` + (unread ? `<span class="badge" title="${unread} unread message${unread > 1 ? 's' : ''}">${unread}</span>` : '') +
+    `<span class="m"><span>${opened ? `read ${rel(field(e.id, 'opened'))}` : rel(updatedAt(e))}</span><span>${e.n} msg${e.n > 1 ? 's' : ''}</span><span>${bytes(e.size)}</span>${flags}</span>${progress}</a>` +
+    `<span class="acts">${star}${menu}</span></li>`;
 }
 
 function renderStatus() {
@@ -1329,7 +1370,7 @@ function renderStatus() {
     `<span class="${h.ok ? 'ok' : 'down'}" title="${escapeHtml(h.error || `${h.count} files`)}">${escapeHtml(h.name)}${h.ok ? '' : ' offline'}</span>`);
   parts.push(`<span>${navigator.onLine ? `index ${rel(S.meta.fetched) || 'never'}` : 'offline: showing cached'}</span>`);
   parts.push(`<span>${S.syncFails > 0 ? 'sync retrying' : S.lastSync ? `synced ${rel(S.lastSync)}` : 'not synced yet'}</span>`);
-  parts.push(`<span>${fmt(S.cached.size)} cached</span>`);
+  parts.push(`<button data-f="offline" aria-pressed="${S.filter === 'offline'}" title="Show only chats cached on this device">⬇ ${fmt(S.cached.size)} offline</button>`);
   $('#lib-status').innerHTML = parts.join('');
 }
 
@@ -1386,12 +1427,10 @@ async function showFeed(/** @type {number} */ hours) {
     `<button class="btn" data-act="feed-listen">${icon('headphones')} Listen to all</button><button class="btn" data-act="feed-read">${icon('check-check')} Mark all read</button></div>`;
   $('#views').append(el);
   window.scrollTo({ top: 0, behavior: 'instant' });
-  S.feedModels.clear();
   for (const e of list) {
     let model;
     try { model = await loadModel(e.id); } catch { continue; }
     if (S.route !== 'feed') return;
-    S.feedModels.set(e.id, model);
     const from = (field(e.id, 'read')?.u ?? -1) + 1;
     const replies = replyWordsFor(model.msgs);
     const sec = document.createElement('section');
@@ -1411,52 +1450,47 @@ async function showFeed(/** @type {number} */ hours) {
   if (!list.length) el.insertAdjacentHTML('beforeend', '<p class="empty">Nothing unread. 🎉</p>');
 }
 
-// ------------------------------------------------------------------ saved: bookmarks + highlights, export
-function savedItems() {
+// ------------------------------------------------------------------ highlights: list, export
+function highlightGroups() {
   const groups = [];
   for (const rec of S.states.values()) {
-    const marks = rec.f.bookmarks?.v ?? [], hls = rec.f.highlights?.v ?? [];
-    if (!marks.length && !hls.length) continue;
-    const e = S.byId.get(rec.id);
-    const items = [...marks.map((/** @type {any} */ b) => ({ ...b, kind: 'bookmark' })), ...hls.map((/** @type {any} */ h) => ({ ...h, kind: 'highlight' }))]
-      .sort((a, b) => a.m - b.m || a.t - b.t);
-    groups.push({ id: rec.id, e, items, t: Math.max(...items.map((x) => x.t)) });
+    const items = [...(rec.f.highlights?.v ?? [])].sort((a, b) => a.m - b.m || a.t - b.t);
+    if (items.length) groups.push({ id: rec.id, e: S.byId.get(rec.id), items, t: Math.max(...items.map((x) => x.t)) });
   }
   return groups.sort((a, b) => b.t - a.t);
 }
 
-function savedMarkdown() {
-  const lines = [`# Highlights and bookmarks`, '', `_Exported ${new Date().toISOString().slice(0, 10)} from AI Chat Viewer_`, ''];
-  for (const g of savedItems()) {
+function highlightsMarkdown() {
+  const lines = [`# Highlights`, '', `_Exported ${new Date().toISOString().slice(0, 10)} from AI Chat Viewer_`, ''];
+  for (const g of highlightGroups()) {
     const title = g.e?.title ?? g.id;
     lines.push(`## ${title}`, '', `${srcName(g.e?.source ?? '')}${g.e?.url ? ` · [original](${g.e.url})` : ''} · [viewer](${location.origin}/chats/#/c/${g.id})`, '');
     for (const it of g.items) {
       const where = `[message ${it.m + 1}](${deepLink(g.id, it.m)}) · ${new Date(it.t).toISOString().slice(0, 10)}`;
-      if (it.kind === 'highlight') lines.push(...it.q.trim().split('\n').map((/** @type {string} */ l) => `> ${l}`), '', `— ${where}`, '');
-      else lines.push(`- 🔖 ${it.p || 'Bookmarked message'} — ${where}`, '');
+      lines.push(...it.q.trim().split('\n').map((/** @type {string} */ l) => `> ${l}`), '', `— ${where}`, '');
     }
   }
   return lines.join('\n');
 }
 
-function showSaved() {
+function showHighlights() {
   for (const v of S.views.values()) v.el.hidden = true;
   $$('#views > .feed').forEach((el) => el.remove());
   S.cur = null;
   document.body.classList.add('has-conv');
-  $('#conv-title').textContent = 'Saved';
+  $('#conv-title').textContent = 'Highlights';
   $('#cur-prompt').textContent = '';
   $('#freshness').textContent = '';
-  const groups = savedItems();
+  const groups = highlightGroups();
   const el = document.createElement('div');
   el.className = 'conv feed';
-  el.innerHTML = `<header class="feed-head"><h1>Bookmarks &amp; highlights</h1><p class="conv-meta">${groups.reduce((a, g) => a + g.items.length, 0)} items in ${groups.length} chats</p></header>` +
-    `<div class="feed-actions"><button class="btn primary" data-act="saved-copy">${icon('copy')} Copy as Markdown</button>` +
-    `<button class="btn" data-act="saved-download">${icon('download')} Download .md</button></div>` +
+  el.innerHTML = `<header class="feed-head"><h1>Highlights</h1><p class="conv-meta">${groups.reduce((a, g) => a + g.items.length, 0)} highlights in ${groups.length} chats. Select text in a chat to add one.</p></header>` +
+    `<div class="feed-actions"><button class="btn primary" data-act="hl-copy">${icon('copy')} Copy as Markdown</button>` +
+    `<button class="btn" data-act="hl-download">${icon('download')} Download .md</button></div>` +
     groups.map((g) => `<section class="feed-conv src-${g.e?.source ?? ''}"><h2><a href="#/c/${encodeURIComponent(g.id)}">${escapeHtml(g.e?.title ?? g.id)}</a></h2>` +
-      g.items.map((it) => `<div class="saved-item">${it.kind === 'highlight' ? `<blockquote>${escapeHtml(it.q)}</blockquote>` : `<p>🔖 ${escapeHtml(it.p || 'Bookmarked message')}</p>`}` +
+      g.items.map((it) => `<div class="hl-item"><blockquote>${escapeHtml(it.q)}</blockquote>` +
         `<p class="where"><a href="#/c/${encodeURIComponent(g.id)}?m=${it.m}">message ${it.m + 1}</a><span>${rel(it.t)}</span>` +
-        `<button class="text-btn" data-act="saved-del" data-id="${escapeHtml(g.id)}" data-kind="${it.kind}" data-t="${it.t}">Remove</button></p></div>`).join('') +
+        `<button class="text-btn" data-act="hl-del" data-id="${escapeHtml(g.id)}" data-t="${it.t}">Remove</button></p></div>`).join('') +
       `</section>`).join('');
   $('#views').append(el);
   window.scrollTo({ top: 0, behavior: 'instant' });
@@ -1468,18 +1502,12 @@ function openPrompts() {
   if (!view) return;
   const cur = currentAnchor(view)?.m ?? 0;
   const replies = replyWordsFor(view.model.msgs);
-  const marks = new Set((field(view.id, 'bookmarks') ?? []).map((/** @type {any} */ b) => b.m));
   let current = -1;
   for (const u of view.userIdx) if (u <= cur) current = u;
-  const items = view.model.msgs.map((m, i) => ({ m, i })).filter(({ m, i }) => m.role === 'user' || marks.has(i));
-  let n = 0;
-  $('#prompt-list').innerHTML = items.map(({ m, i }) => {
-    const isUser = m.role === 'user';
-    if (isUser) n++;
-    return `<li class="${i === current ? 'current' : ''}${i > view.upto ? ' unread' : ''}"><button data-i="${i}">` +
-      `<span class="pn">${isUser ? n : '↳'}</span><span class="pt">${marks.has(i) ? '<span class="bm-flag">🔖 </span>' : ''}${escapeHtml(m.preview || '(empty)')}</span>` +
-      `<span class="pm">${isUser ? minutes(replies[i]) : minutes(m.words)}</span></button></li>`;
-  }).join('');
+  $('#prompt-list').innerHTML = view.userIdx.map((i, n) =>
+    `<li class="${i === current ? 'current' : ''}${i > view.upto ? ' unread' : ''}"><button data-i="${i}">` +
+    `<span class="pn">${n + 1}</span><span class="pt">${escapeHtml(view.model.msgs[i].preview || '(empty)')}</span>` +
+    `<span class="pm">${minutes(replies[i])}</span></button></li>`).join('');
   const dlg = /** @type {HTMLDialogElement} */ ($('#prompts-dialog'));
   dlg.showModal();
   $('#prompt-list .current')?.scrollIntoView({ block: 'center' });
@@ -1523,10 +1551,10 @@ function route() {
     S.route = 'feed';
     document.body.classList.remove('lib-open');
     showFeed(Number(params.get('h') ?? 24));
-  } else if (hash.startsWith('#/saved')) {
-    S.route = 'saved';
+  } else if (hash.startsWith('#/highlights')) {
+    S.route = 'highlights';
     document.body.classList.remove('lib-open');
-    showSaved();
+    showHighlights();
   } else {
     S.route = 'library';
     if (S.cur) savePos(S.cur);
@@ -1534,9 +1562,7 @@ function route() {
     /** @type {HTMLInputElement} */ ($('#q')).value = params.get('q') ?? '';
     const sort = params.get('sort');
     /** @type {HTMLSelectElement} */ ($('#sort')).value = sort && Object.hasOwn(SORTS, sort) ? sort : 'updated';
-    const filter = params.get('f');
-    const validFilter = $$('#filters button').some((b) => b.dataset.f === filter) ? filter : 'all';
-    for (const b of $$('#filters button')) b.setAttribute('aria-pressed', String(b.dataset.f === validFilter));
+    setFilter(params.get('f') ?? 'all');
     S.shown = PAGE;
     renderLibrary();
   }
@@ -1556,15 +1582,7 @@ function showLibrary() {
   setTimeout(() => { $('#q').focus(); /** @type {HTMLInputElement} */ ($('#q')).select(); }, 30);
 }
 
-function toggleStarredFilter() {
-  const filter = currentFilter() === 'starred' ? 'all' : 'starred';
-  for (const b of $$('#filters button')) b.setAttribute('aria-pressed', String(b.dataset.f === filter));
-  S.shown = PAGE;
-  if (S.route === 'library') {
-    renderLibrary();
-    history.replaceState(null, '', libraryUrl());
-  } else location.hash = libraryUrl();
-}
+const toggleStarredFilter = () => applyFilter(currentFilter() === 'starred' ? 'all' : 'starred', true);
 
 // ------------------------------------------------------------------ settings
 function applyPrefs() {
@@ -1654,13 +1672,19 @@ function bind() {
     }
   });
   $('#sort').addEventListener('change', () => { S.shown = PAGE; renderLibrary(); history.replaceState(null, '', libraryUrl()); });
+  // A mouse wheel scrolls the chip row sideways (it has no visible scrollbar).
+  $('#filters').addEventListener('wheel', (e) => {
+    const chips = /** @type {HTMLElement} */ (e.currentTarget);
+    if (e.deltaX || !e.deltaY || chips.scrollWidth <= chips.clientWidth) return;
+    e.preventDefault();
+    chips.scrollLeft += e.deltaY;
+  }, { passive: false });
   $('#filters').addEventListener('click', (e) => {
     const b = /** @type {HTMLElement} */ (e.target).closest('button');
-    if (!b) return;
-    for (const x of $$('#filters button')) x.setAttribute('aria-pressed', String(x === b));
-    S.shown = PAGE;
-    renderLibrary();
-    if (S.route === 'library') history.replaceState(null, '', libraryUrl());
+    if (b?.dataset.f) applyFilter(b.dataset.f);
+  });
+  $('#lib-status').addEventListener('click', (e) => {
+    if (/** @type {HTMLElement} */ (e.target).closest('[data-f="offline"]')) applyFilter(currentFilter() === 'offline' ? 'all' : 'offline');
   });
   for (const list of [$('#results'), $('#recent-list')]) {
     list.addEventListener('click', (e) => {
@@ -1681,22 +1705,27 @@ function bind() {
     // The list can be rebuilt while the dialog is open, removing the original button.
     $('#sheet').addEventListener('close', () => focusChatMenu(entry.id), { once: true });
   });
-  results.addEventListener('pointerdown', (e) => {
-    const g = /** @type {HTMLElement} */ (e.target).closest('.grip');
-    if (g instanceof HTMLElement) startDrag(g, e);
-  });
+  results.addEventListener('pointerdown', pressRow);
   results.addEventListener('pointermove', dragMove);
-  results.addEventListener('pointerup', (e) => { if (drag?.pointerId === e.pointerId) endDrag(true); });
-  results.addEventListener('pointercancel', (e) => { if (drag?.pointerId === e.pointerId) endDrag(false); });
+  results.addEventListener('pointerup', (e) => { if (drag?.pointerId === e.pointerId) endDrag(true); else cancelPress(); });
+  results.addEventListener('pointercancel', (e) => { if (drag?.pointerId === e.pointerId) endDrag(false); else cancelPress(); });
+  // While a finger holds a lifted row, the page must not scroll (touch-action can't change mid-gesture).
+  results.addEventListener('touchmove', (e) => { if (drag) e.preventDefault(); }, { passive: false });
+  results.addEventListener('contextmenu', (e) => { if (drag || press) e.preventDefault(); });
+  results.addEventListener('click', (e) => {
+    if (performance.now() - dragEndedAt < 400) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
   results.addEventListener('keydown', (e) => {
-    const g = /** @type {HTMLElement} */ (e.target).closest('.grip');
+    const row = /** @type {HTMLElement} */ (e.target).closest('.row');
     if (drag && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endDrag(false); }
-    else if (g instanceof HTMLElement && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); e.stopPropagation(); nudgeStar(g, e.key === 'ArrowUp' ? -1 : 1); }
+    else if (row instanceof HTMLElement && reorderable() && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault(); e.stopPropagation(); nudgeStar(row.dataset.id ?? '', e.key === 'ArrowUp' ? -1 : 1);
+    }
   });
   $('#more-results').addEventListener('click', () => { S.shown += PAGE * 2; renderLibrary(); });
   $('#close-library').addEventListener('click', () => { if (S.cur) location.hash = `#/c/${S.cur.id}`; else document.body.classList.remove('lib-open'); });
   $('#open-settings').addEventListener('click', openSettings);
-  $('#open-saved').addEventListener('click', () => { location.hash = '#/saved'; });
+  $('#open-highlights').addEventListener('click', () => { location.hash = '#/highlights'; });
 
   // Reader chrome
   $('#show-library').addEventListener('click', showLibrary);
@@ -1813,19 +1842,21 @@ async function onViewsClick(/** @type {MouseEvent} */ e) {
     markRead(sec.dataset.id ?? '', true);
     return sec.remove();
   }
-  if (act === 'saved-copy') return copy(savedMarkdown(), 'Markdown copied');
-  if (act === 'saved-download') {
+  if (act === 'hl-copy') return copy(highlightsMarkdown(), 'Markdown copied');
+  if (act === 'hl-download') {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([savedMarkdown()], { type: 'text/markdown' }));
+    a.href = URL.createObjectURL(new Blob([highlightsMarkdown()], { type: 'text/markdown' }));
     a.download = `highlights-${new Date().toISOString().slice(0, 10)}.md`;
     a.click();
     return setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
-  if (act === 'saved-del') {
+  if (act === 'hl-del') {
     const b = /** @type {HTMLElement} */ (t.closest('[data-act]'));
-    const id = b.dataset.id ?? '', kind = b.dataset.kind === 'highlight' ? 'highlights' : 'bookmarks';
-    setField(id, kind, (field(id, kind) ?? []).filter((/** @type {any} */ x) => String(x.t) !== b.dataset.t));
-    return showSaved();
+    const id = b.dataset.id ?? '';
+    setField(id, 'highlights', (field(id, 'highlights') ?? []).filter((/** @type {any} */ x) => String(x.t) !== b.dataset.t));
+    const view = S.views.get(id);
+    if (view) applyHighlights(view);
+    return showHighlights();
   }
   if (!msg) return;
   const i = Number(msg.dataset.i);
@@ -1868,10 +1899,11 @@ function bindKeys() {
     if (typing || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
     const keys = {
       '/': showLibrary, e: () => openRecent(true), c: () => S.cur && $('.conv-head a[href]', S.cur.el)?.click(),
-      j: () => stepPrompt(1), k: () => stepPrompt(-1), n: () => stepMessage(1), N: () => stepMessage(-1),
-      '*': toggleStarredFilter, b: goBack, s: () => setMode('scan'), r: () => setMode('read'), p: () => setMode('prompts'),
+      p: () => stepPrompt(-1), j: () => stepPrompt(-1), n: () => stepPrompt(1), k: () => stepPrompt(1),
+      P: () => stepMessage(-1), J: () => stepMessage(-1), N: () => stepMessage(1), K: () => stepMessage(1),
+      '*': toggleStarredFilter, b: goBack, s: () => setMode('scan'),
       x: () => setMode(modeOf(S.cur?.id ?? '').m, !modeOf(S.cur?.id ?? '').r), g: openPrompts,
-      l: () => $('#listen-btn').click(), u: () => S.cur && markRead(S.cur.id, false),
+      l: () => $('#listen-btn').click(), u: () => S.cur && markRead(S.cur.id, false), r: () => S.cur && markRead(S.cur.id, true),
       o: () => { const v = S.cur; const i = v && currentAnchor(v)?.m; if (v && i !== undefined) toggleMsg(v, i, !$(`#m${i}`, v.el)?.classList.contains('open')); },
       '?': () => /** @type {HTMLDialogElement} */ ($('#help-dialog')).showModal(),
       Escape: () => { if (S.route === 'library' && S.cur) history.back(); },
@@ -1902,16 +1934,22 @@ async function start() {
     });
   }
   navigator.storage?.persist?.();
-  const [entries, states, meta, sync, pins, cached] = await Promise.all([
-    db.getAll('index'), db.getAll('state'), db.get('meta', 'index'), db.get('meta', 'sync'), db.get('meta', 'pins'),
+  const [entries, states, meta, sync, cached] = await Promise.all([
+    db.getAll('index'), db.getAll('state'), db.get('meta', 'index'), db.get('meta', 'sync'),
     db.scan('convs', (v) => [v.id, { mtime: v.mtime, accessed: v.accessed }]),
   ]);
   setEntries(entries);
   S.states = new Map(states.map((s) => [s.id, s]));
   S.meta = meta ?? {};
   S.syncCursor = sync?.cursor ?? 0;
-  // One-time migration: device-local pins become synced stars.
-  if (pins?.length) { for (const id of pins) setField(id, 'star', true); await db.del('meta', 'pins'); }
+  // Drop fields of removed features (e.g. bookmarks) and leftovers (device-local pins, now stars).
+  const stale = states.filter((r) => Object.keys(r.f).some((f) => !SYNCED.has(f)));
+  for (const r of stale) {
+    for (const f of Object.keys(r.f)) if (!SYNCED.has(f)) delete r.f[f];
+    r.dirty = r.dirty.filter((/** @type {string} */ f) => SYNCED.has(f));
+  }
+  if (stale.length) await db.putMany('state', stale);
+  db.del('meta', 'pins');
   S.cached = new Map(cached);
   renderRecent();
   renderStatus();

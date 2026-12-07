@@ -22,13 +22,13 @@
   <aside id="library" aria-label="Conversations">
     <header class="lib-head">
       <div class="brand"><svg class="i"><use href="icons.svg#book-open"/></svg> Chats</div>
-      <button class="icon-btn" id="open-saved" title="Saved: bookmarks &amp; highlights"><svg class="i"><use href="icons.svg#highlighter"/></svg></button>
+      <button class="icon-btn" id="open-highlights" title="Highlights"><svg class="i"><use href="icons.svg#highlighter"/></svg></button>
       <button class="icon-btn" id="open-settings" title="Reading settings"><svg class="i"><use href="icons.svg#settings"/></svg></button>
       <button class="icon-btn lib-close" id="close-library" title="Back to reading (Esc)"><svg class="i"><use href="icons.svg#x"/></svg></button>
     </header>
     <search class="lib-search">
       <svg class="i"><use href="icons.svg#search"/></svg>
-      <input id="q" type="search" placeholder="Search chats" autocomplete="off" autocapitalize="off" spellcheck="false"
+      <input id="q" type="search" placeholder="Search titles" autocomplete="off" autocapitalize="off" spellcheck="false"
         enterkeyhint="go" aria-label="Search titles: words or fragments, any order; quote a phrase to keep it together" aria-controls="results">
       <select id="sort" aria-label="Sort by">
         <option value="updated">Updated</option>
@@ -40,16 +40,17 @@
       </select>
     </search>
     <div class="chips" id="filters" role="group" aria-label="Filter">
-      <button data-f="all" aria-pressed="true">All</button>
-      <button data-f="starred" aria-pressed="false" title="Starred: synced across devices and kept offline">Starred</button>
-      <button data-f="unread" aria-pressed="false">Unread <span class="count"></span></button>
-      <button data-f="updated" aria-pressed="false" title="Changed since I last opened it">Updated</button>
-      <button data-f="saved" aria-pressed="false" title="Has bookmarks or highlights">Saved</button>
-      <button data-f="offline" aria-pressed="false" title="Cached on this device">Offline</button>
-      <button data-f="chatgpt" aria-pressed="false">ChatGPT</button>
-      <button data-f="claude" aria-pressed="false">Claude</button>
+      <button data-f="all" aria-pressed="true">All <span class="count"></span></button>
+      <button data-f="starred" aria-pressed="false" title="Starred: synced across devices and kept offline">Starred <span class="count"></span></button>
+      <button data-f="unread" aria-pressed="false" title="New messages since I last read it">Unread <span class="count"></span></button>
+      <button data-f="highlights" aria-pressed="false" title="Has highlights">Highlights <span class="count"></span></button>
+      <button data-f="chatgpt" aria-pressed="false" class="src-chatgpt">ChatGPT <span class="count"></span></button>
+      <button data-f="claude" aria-pressed="false" class="src-claude">Claude <span class="count"></span></button>
     </div>
-    <a class="feed-link" href="#/feed" id="feed-link"><svg class="i"><use href="icons.svg#rss"/></svg> <span>Unread feed</span> <span class="count"></span></a>
+    <div class="list-actions" id="list-actions" hidden>
+      <a class="btn" href="#/feed"><svg class="i"><use href="icons.svg#rss"/></svg> Read as feed</a>
+      <button class="btn" id="mark-all-read"></button>
+    </div>
     <ol id="results" aria-live="polite"></ol>
     <button id="more-results" class="text-btn" hidden>Show more</button>
     <footer class="lib-status" id="lib-status"></footer>
@@ -64,8 +65,8 @@
       </button>
       <div class="seg" id="modes" role="radiogroup" aria-label="Reading mode">
         <button data-mode="scan" role="radio" aria-checked="false" title="Scan: everything collapsed (s)">Scan</button>
-        <button data-mode="read" role="radio" aria-checked="true" title="Read: responses expanded (r)">Read</button>
-        <button data-mode="prompts" role="radio" aria-checked="false" title="Prompts: just my questions (p)">Prompts</button>
+        <button data-mode="read" role="radio" aria-checked="true" title="Read: responses expanded">Read</button>
+        <button data-mode="prompts" role="radio" aria-checked="false" title="Prompts: just my questions">Prompts</button>
       </div>
       <button class="icon-btn" id="conv-menu-btn" title="Chat options"><svg class="i"><use href="icons.svg#ellipsis-vertical"/></svg></button>
     </header>
@@ -83,22 +84,22 @@
     <nav id="dock" aria-label="Navigation">
       <div class="nav-row">
         <button class="icon-btn" id="recent-btn" title="Recent chats (e, Ctrl+Tab)"><svg class="i"><use href="icons.svg#history"/></svg></button>
-        <button class="icon-btn" id="prev-prompt" title="Previous prompt (k)"><svg class="i"><use href="icons.svg#chevron-up"/></svg></button>
+        <button class="icon-btn" id="prev-prompt" title="Previous prompt (p, j)"><svg class="i"><use href="icons.svg#chevron-up"/></svg></button>
         <button class="icon-btn" id="go-back" title="Back to where I was (Alt+←)" disabled><svg class="i"><use href="icons.svg#undo-2"/></svg></button>
         <button id="position" title="Prompt list"></button>
-        <button class="icon-btn" id="next-prompt" title="Next prompt (j)"><svg class="i"><use href="icons.svg#chevron-down"/></svg></button>
+        <button class="icon-btn" id="next-prompt" title="Next prompt (n, k)"><svg class="i"><use href="icons.svg#chevron-down"/></svg></button>
         <button class="icon-btn" id="listen-btn" title="Listen from here (l)"><svg class="i"><use href="icons.svg#headphones"/></svg></button>
       </div>
     </nav>
   </main>
 
   <dialog id="prompts-dialog" closedby="any" aria-labelledby="prompts-title">
-    <header><h2 id="prompts-title">Prompts</h2><button class="icon-btn" value="close" formmethod="dialog" data-close><svg class="i"><use href="icons.svg#x"/></svg></button></header>
+    <header><h2 id="prompts-title">Prompts</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="icons.svg#x"/></svg></button></header>
     <ol id="prompt-list"></ol>
   </dialog>
 
   <dialog id="recent-dialog" closedby="any" aria-labelledby="recent-title">
-    <header><h2 id="recent-title">Recent</h2><button class="icon-btn" data-close><svg class="i"><use href="icons.svg#x"/></svg></button></header>
+    <header><h2 id="recent-title">Recent</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="icons.svg#x"/></svg></button></header>
     <ol id="recent-list"></ol>
     <a class="text-btn" href="#/">All chats</a>
   </dialog>
@@ -109,7 +110,7 @@
   </dialog>
 
   <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-title">
-    <header><h2 id="settings-title">Reading</h2><button class="icon-btn" data-close><svg class="i"><use href="icons.svg#x"/></svg></button></header>
+    <header><h2 id="settings-title">Reading</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="icons.svg#x"/></svg></button></header>
     <form id="settings" class="settings">
       <fieldset class="themes"><legend>Theme</legend>
         <label><input type="radio" name="theme" value="auto"> Auto</label>
@@ -125,27 +126,28 @@
       <label>Default mode
         <select name="mode"><option value="read">Read</option><option value="scan">Scan</option><option value="prompts">Prompts</option></select></label>
       <label class="check"><input type="checkbox" name="listenPrompts"> Include my prompts in Listen</label>
-      <p class="hint">Saved on this device. Reading positions, read status, bookmarks and highlights sync across devices.</p>
+      <p class="hint">Saved on this device. Reading positions, read status, stars and highlights sync across devices.</p>
     </form>
   </dialog>
 
   <dialog id="help-dialog" closedby="any" aria-labelledby="help-title">
-    <header><h2 id="help-title">Keyboard</h2><button class="icon-btn" data-close><svg class="i"><use href="icons.svg#x"/></svg></button></header>
+    <header><h2 id="help-title">Keyboard</h2><button class="icon-btn" data-close aria-label="Close"><svg class="i"><use href="icons.svg#x"/></svg></button></header>
     <dl class="keys">
       <dt><kbd>Ctrl</kbd>+<kbd>P</kbd> / <kbd>/</kbd></dt><dd>Find a chat</dd>
       <dt><kbd>e</kbd></dt><dd>Recent chats</dd>
       <dt><kbd>Ctrl</kbd>+<kbd>Tab</kbd></dt><dd>Previous chat (hold <kbd>Ctrl</kbd> and press <kbd>Tab</kbd> again to go further back)</dd>
       <dt><kbd>c</kbd></dt><dd>Continue in ChatGPT / Claude</dd>
       <dt><kbd>*</kbd></dt><dd>Toggle Starred filter</dd>
-      <dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Next / previous prompt</dd>
-      <dt><kbd>n</kbd> / <kbd>N</kbd></dt><dd>Next / previous message</dd>
+      <dt><kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Move the focused chat in the Starred list</dd>
+      <dt><kbd>p</kbd> <kbd>j</kbd> / <kbd>n</kbd> <kbd>k</kbd></dt><dd>Previous / next prompt</dd>
+      <dt><kbd>P</kbd> <kbd>J</kbd> / <kbd>N</kbd> <kbd>K</kbd></dt><dd>Previous / next message</dd>
       <dt><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>b</kbd></dt><dd>Back to where I was</dd>
       <dt><kbd>o</kbd></dt><dd>Expand / collapse current message</dd>
-      <dt><kbd>s</kbd> <kbd>r</kbd> <kbd>p</kbd></dt><dd>Scan / Read / Prompts mode</dd>
+      <dt><kbd>s</kbd></dt><dd>Scan mode</dd>
       <dt><kbd>x</kbd></dt><dd>Results only</dd>
       <dt><kbd>g</kbd></dt><dd>Prompt list</dd>
       <dt><kbd>l</kbd></dt><dd>Listen from here</dd>
-      <dt><kbd>u</kbd></dt><dd>Mark chat unread</dd>
+      <dt><kbd>u</kbd> / <kbd>r</kbd></dt><dd>Mark chat unread / read</dd>
       <dt><kbd>?</kbd></dt><dd>This help</dd>
     </dl>
   </dialog>

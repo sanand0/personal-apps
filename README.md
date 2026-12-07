@@ -28,17 +28,17 @@ graphene (primary)                            plutonium (canonical origin)      
 
 ## Features
 
-- Library search: type words or fragments you remember from a title, in any order (`"quoted phrase"` keeps words together). Matches are listed in the chosen sort, *Updated* by default. *Relevance* switches to VS Code-style fuzzy ranking (initials, typos), which is also the fallback when no title contains every word. There are also filters (starred, unread, updated, saved, offline, source), unread counts and read progress. Search, sort and filter are in the URL, so library views can be bookmarked or shared.
-- Library actions: swipe a chat right to mark it read or left to mark it unread. Use the chat’s ⋮ button for read status, starring, copying a link, opening the original chat, or listening.
+- Library search: type words or fragments you remember from a title, in any order (`"quoted phrase"` keeps words together). Matches are listed in the chosen sort, *Updated* by default. *Relevance* switches to VS Code-style fuzzy ranking (initials, typos), which is also the fallback when no title contains every word. Filter chips (all, starred, unread, highlights, source) each show their count; the status footer's *⬇ N offline* toggles a filter for chats cached on this device. Rows show unread counts and read progress; a row's tint is its source (ChatGPT green, Claude clay). On desktop, the ⋮ (and an unstarred chat's ☆) appear when you point at a row, so titles get the width; a starred chat always shows its ★. Search, sort and filter are in the URL, so library views can be bookmarked or shared.
+- Library actions: swipe a chat right to mark it read or left to mark it unread. The *Unread* filter offers *Mark all read* (with Undo; a search narrows it) and *Read as feed*. Use the chat’s ⋮ button for starring, read status, opening the original chat, copying a link, or listening. Menus are grouped (chat, View, Listen, Copy).
 - Reader: Kindle-style serif column. Every message shows its length, reading time and "% hidden". Messages clamp to N lines; tap the body, rail or header to expand or collapse. Tool and thinking `<details>` stay collapsed and load lazily.
 - Modes: **Scan**, **Read**, **Prompts**, plus **Results only** (`x`), which hides tool calls, thinking, interim commentary and intermediate agent messages.
 - Position is stored as message + paragraph + offset (with a text snippet). It survives reloads, resizes, font changes, file changes and cache expiry, and syncs across devices.
 - New messages never move the page. A "N new messages" pill and NEW tags appear instead.
 - Prompt navigator (tap the title), previous/next prompt, Back to where I was, a sticky current prompt and time left.
-- Switching: the dock's **Recent** button (`e`) lists the last 12 chats, most recent first, with unread counts and progress. The chat you just left is always on top, so flipping between two takes two taps. It's a sheet rather than tabs, because a list you read before tapping can reorder freely; a strip you tap by position can't. Also `Ctrl+P`, `Ctrl+Tab` (hold to go further back), `*` to toggle the Starred filter, `j`/`k`, `?` for help.
+- Switching: the dock's **Recent** button (`e`) lists the last 12 chats, most recent first, with unread counts and progress. The chat you just left is always on top, so flipping between two takes two taps. It's a sheet rather than tabs, because a list you read before tapping can reorder freely; a strip you tap by position can't. Also `Ctrl+P`, `Ctrl+Tab` (hold to go further back), `*` to toggle the Starred filter, `p`/`j` and `n`/`k` for the previous/next prompt (`P`/`J`, `N`/`K` for messages), `u`/`r` to mark unread/read, `?` for help.
 - Listen (`/chats/listen.html`): the headphones open a speech-friendly article from where you are. Back returns to the same paragraph. A message's ⋮ menu offers *Listen to this*. The **unread feed** across chats (`#/feed`) has *Listen to all*.
-- Bookmarks, highlights (CSS Custom Highlight API, so the DOM is untouched), deep links (`#/c/<id>?m=12`), copy prompt + reply as Markdown or text, and export of highlights as Markdown.
-- Offline: the app shell is in the service worker. The index and reading state are kept forever; chats are kept 7 days after last access unless starred. Star a chat (the ☆ on each row, or the ⋮ menu) to keep it offline on every device: stars sync like reading state. The *Starred* filter lists them in your own order: drag the ⠿ grip (or focus it and press ↑/↓) to rearrange. The order is the star value itself, so a move rewrites only that chat and reorders on two devices merge. Recent and updated chats are prefetched.
+- Highlights (CSS Custom Highlight API, so the DOM is untouched; listed and exported as Markdown at `#/highlights`), deep links (`#/c/<id>?m=12`), and copy message or prompt + reply as Markdown. For plain text, *Select text* and copy.
+- Offline: the app shell is in the service worker. The index and reading state are kept forever; chats are kept 7 days after last access unless starred. Star a chat (the ☆ on each row, or the ⋮ menu) to keep it offline on every device: stars sync like reading state. The *Starred* filter lists them in your own order: drag a row to rearrange (touch: press and hold, then drag; keyboard: focus it and press Alt+↑/↓). The order is the star value itself, so a move rewrites only that chat and reorders on two devices merge. Recent and updated chats are prefetched.
 - Sync: local first, debounced, retried with backoff and on reconnect. Merges per chat and field by the time of the actual user edit.
 
 ## Operate
@@ -71,7 +71,7 @@ Parsing lives in `app/parse.js` (`roleLines`, `readHeader`, `parseConversation` 
 
 1. Add the folder name to `sources` in `deploy/config.*.json`.
 2. If its headings differ, extend `ROLE_RE` in **both** files (`node tests/parity.mjs` checks they agree).
-3. Add its name and badge to `SOURCES` / `BADGES` in `app/app.js`, and a colour in `app.css`.
+3. Add its name and badge to `SOURCES` / `BADGES` in `app/app.js`, and a colour in `app.css` (`--<source>` and `.src-<source> { --src: … }`, which tints its rows).
 
 ## Performance (measured on real chats, 3,764 files)
 

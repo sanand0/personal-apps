@@ -1,5 +1,61 @@
 # Prompts
 
+## Improve UI, 06 Dec 2026
+
+<!--
+cd ~/code/ai-chat-viewer
+claude --model opus --effort medium
+-->
+
+On desktop, there isn't enough space in the sidebar to see the title. Too much space is taken up by the "new", star, drag, icon, 3 dots, etc.
+Could we reduce this? For example background color could subtly indicate Claude vs ChatGPT. I don't need the word "new" in the pill.
+Maybe dragging the item itself will suffice and I don't need a seperate drag handle? Or is that a bad idea?
+
+Also, I'd like to see how many are starred. Maybe show that in the "Starred" filter, like we show for unread? But that also takes up space... but maybe that's OK because I can scroll horizontally? And we're doing that, maybe All should have a count as well as the rest?
+
+I'd like to easily be able to mark all read. On mobile, maybe a swipe left or right to do that?
+
+The popups show too many things and it's hard to find stuff. Maybe remove a few I won't need as much? Or, better yet, organize it better? Or both?
+
+In fact, I don't use the bookmark feature AT ALL, and that can be completely removed.
+
+You are the owner and long-term maintainer of this codebase. Its design is up to you.
+Read this entire project. Find everything that’s broken, inconsistent, inefficient, or no longer needed.
+Fix what you’re sure about and list the rest for me to review.
+
+--- <!-- steering -->
+
+Change keyword shortcuts. I prefer:
+
+p, j: previous prompt
+n, k: next prompt
+P, J: previous message
+N, K: next message
+u: mark as unread
+r: mark as read.
+
+No shortcut for Prompts mode.
+
+---
+
+Looks good. I ran `just deploy`.
+Go ahead and delete the old bookmarks data and old pins.
+Merge updated and unread.
+Move the offline filter to the status filter.
+Run `just deploy`.
+Remove any redundant files, code, data, configs, etc.
+Commit and push.
+
+---
+
+Starred items should show the star more prominently. The earlier size was useful, actually.
+
+---
+
+Yeah, starred before the 3 dots is better.
+
+<!-- claude --resume eb07e145-bd97-44b8-9a7d-bf0cc71cd362 -->
+
 ## Improve UI, 04 Dec 2026
 
 <!--

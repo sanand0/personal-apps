@@ -36,10 +36,10 @@ BASE = Path(__file__).resolve().parent
 APP = BASE / 'app'
 INDEX_VERSION = 1
 PARSER_VERSION = 2  # bump when entry_for() output changes: invalidates index caches
-FIELDS = {'pos', 'read', 'expand', 'details', 'bookmarks', 'highlights', 'opened', 'mode', 'star'}
+FIELDS = {'pos', 'read', 'expand', 'details', 'highlights', 'opened', 'mode', 'star'}
 ID_RE = re.compile(r'^[A-Za-z0-9-]{8,64}$')
 UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', re.I)
-# Role headings. Keep in sync with app/parse.js (tests/test_parity.js checks both agree on real files).
+# Role headings. Keep in sync with app/parse.js (tests/parity.mjs checks both agree on real files).
 ROLE_RE = re.compile(r'^(#{1,2}) (User|Assistant|ChatGPT|Claude|Gemini|Codex|System|Tool|human|assistant)[ \t]*$')
 FENCE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
 CLOSE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})[ \t]*$')

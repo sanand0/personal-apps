@@ -8,7 +8,7 @@ import { richToMarkdown } from './vendor/rich-to-markdown.js';
 
 export const PARSER_VERSION = 7;
 
-// Keep in sync with ROLE_RE in acv.py. tests/parity.test.js checks both on real files.
+// Keep in sync with ROLE_RE in acv.py. tests/parity.mjs checks both on real files.
 const ROLE_RE = /^(#{1,2}) (User|Assistant|ChatGPT|Claude|Gemini|Codex|System|Tool|human|assistant)[ \t]*$/;
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
 const CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
