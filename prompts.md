@@ -1,6 +1,18 @@
 # Prompts
 
-## Improve UI, 06 Dec 2026
+## UI corrections, 07 Dec 2026
+
+<!--
+cd ~/code/ai-chat-viewer
+claude --model opus --effort medium
+-->
+
+A few corrections: J, P, N, K (caps) should move to the previous/next chat, not message.
+The star moving on hover isn't great. How can we have the star, unread count, and the 3 dots all co-exist seamlessly, while still not taking up space, and the star being prominently visible (a bit smaller is OK)? Maybe some overlap is fine, since the chat title text doesn't come all the way to the end?
+
+<!-- claude --model opus --effort medium --resume 22ced261-95f2-450b-b047-f88305e2ee43 -->
+
+## Improve UI, 07 Dec 2026
 
 <!--
 cd ~/code/ai-chat-viewer

@@ -106,19 +106,28 @@ body.lib-open #library { display: flex; }
 #results li, #recent-list li { display: flex; align-items: center; position: relative; margin: 2px 0; }
 #results li > .row, #recent-list li > .row { flex: 1; min-width: 0; }
 #results .row { touch-action: pan-y pinch-zoom; }
-.acts { flex: none; display: flex; align-items: center; }
-/* Where there's a hover (desktop), menu and star float over the row's end only while pointing at it,
-   so the title gets the full width. A starred chat keeps its star in view (and makes room for it).
-   Touch keeps both in place. */
+/* Star and menu sit in the row's bottom-right corner, on the meta line, which never reaches that far
+   (the unread badge keeps the top-right corner). So they take no width from the title and never move:
+   the star stays put; on hover the menu fades in beside it, and an unstarred chat shows a faint star. */
+.acts { position: absolute; right: 0.3rem; bottom: 0.2rem; display: flex; align-items: center; flex-direction: row-reverse; }
+li:has(> .row progress) > .acts { bottom: calc(0.2rem + 3px + 0.15rem); }
+.acts > button { width: 28px; height: 24px; min-width: 0; min-height: 0; border-radius: 6px; }
+.acts .i { width: 15px; height: 15px; }
+.row .m { padding-right: 2rem; }
+#results .row .m { padding-right: 3.75rem; }
 @media (hover: hover) and (pointer: fine) {
-  .acts { position: absolute; right: 0; top: 0; bottom: 0; padding-left: 1.5rem; border-radius: 0 10px 10px 0; pointer-events: none; }
-  .acts > :not(.on) { opacity: 0; }
-  .acts .star { width: 36px; }
-  .acts .chat-menu { min-width: 36px; display: none; }
-  li:hover > .acts, li:focus-within > .acts { background: linear-gradient(to right, transparent, var(--row-bg) 1.5rem); pointer-events: auto; }
-  li:hover > .acts > *, li:focus-within > .acts > *, .acts .star.on { opacity: 1; pointer-events: auto; }
-  li:hover .chat-menu, li:focus-within .chat-menu { display: inline-grid; }
-  li:has(.star.on) > .row { padding-right: 40px; }
+  .acts > button { transition: opacity 0.12s; }
+  .acts .chat-menu { opacity: 0; pointer-events: none; }
+  .acts .star:not(.on) { opacity: 0; }
+  li:hover > .acts .chat-menu, li:focus-within > .acts .chat-menu { opacity: 1; pointer-events: auto; }
+  li:hover > .acts .star:not(.on), li:focus-within > .acts .star:not(.on) { opacity: 0.45; }
+  #results .row .m { padding-right: 2rem; }
+}
+/* Touch: bigger, invisible hit areas reaching up from the corner, without growing the icons. */
+@media not ((hover: hover) and (pointer: fine)) {
+  .acts { right: 0.1rem; bottom: 0; }
+  li:has(> .row progress) > .acts { bottom: 0.15rem; }
+  .acts > button { width: 36px; height: 34px; }
 }
 .row[data-swipe-action]::after {
   content: attr(data-swipe-action); position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
@@ -128,10 +137,10 @@ body.lib-open #library { display: flex; }
 .row[data-swipe-action="Mark unread"]::after { justify-content: flex-end; }
 .row.swipe-ready::after { background: var(--ink); color: var(--bg); }
 .star {
-  flex: none; display: grid; place-items: center; width: 40px; height: 44px; padding: 0; border: 0; border-radius: 999px;
-  background: transparent; color: var(--muted); opacity: 0.35; cursor: pointer;
+  flex: none; display: grid; place-items: center; padding: 0; border: 0;
+  background: transparent; color: var(--muted); opacity: 0.45; cursor: pointer;
 }
-.star:hover { opacity: 1; background: var(--surface); }
+.acts .star:hover { opacity: 1; background: var(--sunk); }
 .star.on { color: var(--accent); opacity: 1; --star-fill: currentColor; }
 /* Starred: drag a row to reorder (mouse: just drag; touch: press and hold, then drag) */
 #results.manual li { content-visibility: visible; }

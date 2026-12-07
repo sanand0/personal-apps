@@ -42,6 +42,8 @@ const S = {
   filter: 'all',
   route: '',
   /** @type {string[]} */ recent: [],
+  /** @type {string[]} */ list: [], // library order (filter + search + sort), for stepping between chats
+  listAt: 0, // where the open chat last sat in it, in case a filter (e.g. Unread) has since dropped it
 };
 if (!S.device) localStorage.setItem('acv-device', (S.device = crypto.randomUUID()));
 
@@ -1311,6 +1313,9 @@ function renderLibrary() {
     else { list = searchIndices(q).map((i) => S.entries[i]); fuzzy = true; }
   }
   if (keep) list = list.filter(keep);
+  S.list = list.map((e) => e.id);
+  const at = S.list.indexOf(S.cur?.id ?? '');
+  if (at >= 0) S.listAt = at;
   const shown = manual ? list : list.slice(0, S.shown);
   const curId = S.cur?.id;
   const note = q && fuzzy && sort !== 'relevance' && list.length
@@ -1529,11 +1534,15 @@ function stepPrompt(/** @type {number} */ dir) {
   jumpTo(view, target);
 }
 
-function stepMessage(/** @type {number} */ dir) {
-  const view = S.cur;
-  if (!view) return;
-  const i = (currentAnchor(view)?.m ?? 0) + dir;
-  if (i >= 0 && i < view.model.msgs.length) restoreAnchor(view, { m: i, b: -1, f: 0 });
+/** Open the previous/next chat in the library's current order. */
+function stepChat(/** @type {number} */ dir) {
+  const at = S.list.indexOf(S.cur?.id ?? '');
+  // Not listed (the filter dropped it): the chat after it has slid into its old place.
+  const k = at >= 0 ? at + dir : dir > 0 ? S.listAt : S.listAt - 1;
+  const id = S.list[k];
+  if (!id) return toast(dir > 0 ? 'Last chat' : 'First chat');
+  S.listAt = k;
+  location.hash = `#/c/${encodeURIComponent(id)}`;
 }
 
 // ------------------------------------------------------------------ routing
@@ -1900,7 +1909,7 @@ function bindKeys() {
     const keys = {
       '/': showLibrary, e: () => openRecent(true), c: () => S.cur && $('.conv-head a[href]', S.cur.el)?.click(),
       p: () => stepPrompt(-1), j: () => stepPrompt(-1), n: () => stepPrompt(1), k: () => stepPrompt(1),
-      P: () => stepMessage(-1), J: () => stepMessage(-1), N: () => stepMessage(1), K: () => stepMessage(1),
+      P: () => stepChat(-1), J: () => stepChat(-1), N: () => stepChat(1), K: () => stepChat(1),
       '*': toggleStarredFilter, b: goBack, s: () => setMode('scan'),
       x: () => setMode(modeOf(S.cur?.id ?? '').m, !modeOf(S.cur?.id ?? '').r), g: openPrompts,
       l: () => $('#listen-btn').click(), u: () => S.cur && markRead(S.cur.id, false), r: () => S.cur && markRead(S.cur.id, true),

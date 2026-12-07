@@ -312,13 +312,28 @@ try {
     const hover = await A.eval(`(() => {
       const li = document.querySelector('#results li'); const r = li.getBoundingClientRect();
       return { x: r.x + r.width / 2, y: r.y + r.height / 2, before: getComputedStyle(li.querySelector('.acts .chat-menu')).opacity,
+        star: li.querySelector('.acts .star').getBoundingClientRect().x,
         title: li.querySelector('.t').getBoundingClientRect().width, row: r.width };
     })()`);
     await A.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hover.x, y: hover.y });
-    await sleep(100);
-    const shown = await A.eval(`getComputedStyle(document.querySelector('#results li .acts .chat-menu')).opacity`);
-    check('desktop row actions appear on hover; title uses most of the row', hover.before === '0' && shown === '1' && hover.title > hover.row * 0.75,
-      `opacity ${hover.before} → ${shown}; title ${Math.round(hover.title)} of ${Math.round(hover.row)} px`);
+    await sleep(250);
+    const shown = await A.eval(`(() => { const li = document.querySelector('#results li');
+      return { menu: getComputedStyle(li.querySelector('.acts .chat-menu')).opacity, star: li.querySelector('.acts .star').getBoundingClientRect().x }; })()`);
+    check('desktop row actions appear on hover; title uses most of the row', hover.before === '0' && shown.menu === '1' && hover.title > hover.row * 0.75,
+      `opacity ${hover.before} → ${shown.menu}; title ${Math.round(hover.title)} of ${Math.round(hover.row)} px`);
+    check('the star stays put when the menu appears', hover.star === shown.star, `star x ${hover.star} → ${shown.star}`);
+
+    // Shift+K / Shift+J step to the next / previous chat in the list.
+    const listed = await A.eval(`[...document.querySelectorAll('#results .row')].slice(0, 3).map((a) => a.dataset.id)`);
+    await A.eval(`location.hash = '#/c/${listed[1]}'`);
+    await sleep(600);
+    const keyTo = async (/** @type {string} */ k) => {
+      await A.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', bubbles: true }))`);
+      await sleep(400);
+      return listed.indexOf(decodeURIComponent(await A.eval(`location.hash.slice(4)`)));
+    };
+    const stepped = [await keyTo('K'), await keyTo('J'), await keyTo('J')];
+    check('Shift+K / Shift+J open the next / previous chat in the list', stepped.join() === '2,1,0', `positions ${stepped}`);
 
     // Chat menus are grouped, and bookmarks are gone.
     await A.eval(`location.hash = '#/c/${ids.recent[0]}'`);
