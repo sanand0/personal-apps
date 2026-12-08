@@ -2,3 +2,8 @@ __pycache__/
 node_modules/
 *.sqlite*
 *.log
+
+# Private application data belongs in Dropbox.
+pending.jsonl
+decisions-*.jsonl
+swipe/media/

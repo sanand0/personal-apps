@@ -146,7 +146,7 @@ async function syncNow() {
       sent.push([rec, [...rec.dirty], rec.dirty.map((f) => rec.f[f]?.t)]);
     }
     if (changes.length) {
-      const res = await fetch('/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      const res = await fetch('/chats/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ device: S.device, changes }) });
       if (!res.ok) throw new Error(`push ${res.status}`);
       for (const [rec, fields, ts] of sent) {
@@ -156,7 +156,7 @@ async function syncNow() {
       }
     }
     for (let more = true; more; ) {
-      const res = await fetch(`/api/state?since=${S.syncCursor}`, { cache: 'no-store' });
+      const res = await fetch(`/chats/api/state?since=${S.syncCursor}`, { cache: 'no-store' });
       if (!res.ok) throw new Error(`pull ${res.status}`);
       const data = await res.json();
       const touched = new Set();
@@ -210,7 +210,7 @@ async function refreshIndex() {
   if (!navigator.onLine) return renderStatus();
   const first = !S.entries.length || !S.meta.cursor;
   try {
-    const res = await fetch(first ? '/api/index' : `/api/index?since=${S.meta.cursor - 1000}`, { cache: 'no-store' });
+    const res = await fetch(first ? '/chats/api/index' : `/chats/api/index?since=${S.meta.cursor - 1000}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`index ${res.status}`);
     const data = await res.json();
     const changed = [];
@@ -283,7 +283,7 @@ function parseInWorker(/** @type {string} */ text, /** @type {string} */ source)
 async function fetchConv(/** @type {string} */ id, /** @type {any} */ cached, force = false) {
   const entry = S.byId.get(id);
   const fresh = cached && cached.v === PARSER_VERSION && !force;
-  const res = await fetch(`/api/c/${encodeURIComponent(id)}`, {
+  const res = await fetch(`/chats/api/c/${encodeURIComponent(id)}`, {
     cache: 'no-store', headers: fresh && cached.etag ? { 'If-None-Match': cached.etag } : {} });
   if (res.status === 304) {
     delete cached.older;
@@ -1934,7 +1934,29 @@ async function start() {
   applyPrefs();
   bind();
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((e) => console.warn('sw', e));
+    navigator.serviceWorker.register('/chats/sw.js').catch((e) => console.warn('sw', e));
+    const retireRoot = async () => {
+      if (!navigator.serviceWorker.controller?.scriptURL.endsWith('/chats/sw.js')) return;
+      const root = await navigator.serviceWorker.getRegistration('/');
+      if (root?.active?.scriptURL !== new URL('/sw.js', location.origin).href) return;
+      const bridge = await navigator.serviceWorker.register('/app/sw.js');
+      if (bridge.installing) {
+        const worker = bridge.installing;
+        await new Promise((resolve) => {
+          const check = () => {
+            if (['activated', 'redundant'].includes(worker.state)) {
+              worker.removeEventListener('statechange', check);
+              resolve();
+            }
+          };
+          worker.addEventListener('statechange', check);
+          check();
+        });
+      }
+      if (bridge.active) await root.unregister();
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', () => void retireRoot().catch((error) => console.warn('sw migration', error)));
+    void retireRoot().catch((error) => console.warn('sw migration', error));
     let reloading = !navigator.serviceWorker.controller; // first install: nothing to announce
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (reloading) return;

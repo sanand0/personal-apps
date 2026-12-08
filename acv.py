@@ -30,7 +30,9 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from swipe_store import IMAGE_TYPES, JournalError, SwipeStore
 
 BASE = Path(__file__).resolve().parent
 APP = BASE / 'app'
@@ -64,9 +66,13 @@ def load_config(path: str | None = None) -> dict:
     cfg.setdefault('port', 8768)
     cfg.setdefault('users', [])
     cfg.setdefault('origin', '')
+    cfg.setdefault('home_origin', '')
+    cfg.setdefault('tailrun_origin', '')
+    cfg.setdefault('home_index', str(BASE / 'home' / 'index.html'))
+    cfg.setdefault('swipe', '~/Dropbox/Apps/swipe')
     cfg.setdefault('upstreams', [])
     cfg.setdefault('dev', False)
-    for key in ('docs', 'www', 'cache', 'db'):
+    for key in ('docs', 'www', 'cache', 'db', 'home_index', 'swipe'):
         cfg[key] = Path(cfg[key]).expanduser()
     return cfg
 
@@ -388,15 +394,22 @@ class Service:
         self.index_body = b''
         self.index_gzip = b''
         self.index_etag = ''
+        self.swipe = SwipeStore(cfg['swipe'], cfg['cache'] / 'swipe-deck.json')
         self.load_app()
 
     def load_app(self):
         """Read app files once (a deploy restarts the service; dev mode reloads per request). The service
         worker is stamped with a content hash so every deploy installs a fresh offline shell."""
-        files = {p.relative_to(APP).as_posix(): p.read_bytes() for p in sorted(APP.rglob('*')) if p.is_file()}
-        self.app_version = hashlib.sha256(b''.join(k.encode() + v for k, v in files.items())).hexdigest()[:12]
-        files['sw.js'] = files['sw.js'].replace(b'__VERSION__', self.app_version.encode())
-        self.app_files = files
+        def assets(directory, extra=b''):
+            files = {p.relative_to(directory).as_posix(): p.read_bytes()
+                     for p in sorted(directory.rglob('*')) if p.is_file()}
+            version = hashlib.sha256(extra + b''.join(k.encode() + v for k, v in files.items())).hexdigest()[:12]
+            files['sw.js'] = files['sw.js'].replace(b'__VERSION__', version.encode())
+            return files, version
+
+        self.app_files, self.app_version = assets(APP)
+        self.shared_files = {'idb.js': (BASE / 'shared' / 'idb.js').read_bytes()}
+        self.swipe_files, _ = assets(BASE / 'swipe', self.shared_files['idb.js'] + self.app_files['vendor/marked.esm.js'])
 
     def refresh_local(self) -> bool:
         entries = {e['id']: e for e in self.indexer.scan()}
@@ -497,13 +510,17 @@ def make_handler(svc: Service):
     cfg = svc.cfg
     users = {u.lower() for u in cfg['users']}
     origin = cfg['origin'].rstrip('/')
-    allowed_hosts = {urlsplit(origin).netloc} if origin else set()
+    home_host = urlsplit(cfg['home_origin']).netloc
+    allowed_hosts = {urlsplit(url).netloc for url in (origin, cfg['home_origin']) if url}
+    local_hosts = {f'{host}:{cfg["port"]}' for host in ('127.0.0.1', 'localhost', '[::1]')}
+    app_paths = {'chats': origin, 'swipe': origin, 'tailrun': cfg['tailrun_origin']}
+    home_files = {'/': 'index.html', '/home.css': 'style.css', '/home.js': 'app.js', '/icons.svg': 'icons.svg'}
     app_csp = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
                "connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; "
                "frame-ancestors 'none'; object-src 'none'")
     types = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
              '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
-             '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json', '.json': 'application/json'}
+             **IMAGE_TYPES, '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json', '.json': 'application/json'}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = 'acv'
@@ -543,15 +560,15 @@ def make_handler(svc: Service):
         def authorized(self) -> bool:
             # Tailscale Serve sets Tailscale-User-Login (and strips client-supplied copies) for tailnet users.
             host = self.headers.get('Host', '')
-            if cfg['dev'] and self.client_address[0] in ('127.0.0.1', '::1') and host.startswith(('127.0.0.1', 'localhost')):
+            if cfg['dev'] and self.client_address[0] in ('127.0.0.1', '::1') and host in local_hosts:
                 return True
             if host not in allowed_hosts:  # DNS-rebinding guard for the loopback port
                 return False
             return self.headers.get('Tailscale-User-Login', '').strip().lower() in users
 
         def same_origin(self) -> bool:
-            expected = origin if not cfg['dev'] or not self.headers.get('Host', '').startswith(('127.', 'localhost')) \
-                else f'http://{self.headers["Host"]}'
+            host = self.headers.get('Host', '')
+            expected = f'http://{host}' if cfg['dev'] and host in local_hosts else origin
             return (self.headers.get('Origin', '').rstrip('/') == expected
                     and self.headers.get('Sec-Fetch-Site', 'same-origin') == 'same-origin')
 
@@ -563,6 +580,16 @@ def make_handler(svc: Service):
                 return self.deny(403, 'forbidden')
             url = urlsplit(self.path)
             path, query = url.path, parse_qs(url.query)
+            if self.headers.get('Host') == home_host:
+                return self.home(url)
+            path = self.chat_api(path)
+            if path.startswith(('/api/', '/swipe/api/')):
+                fetch_site = self.headers.get('Sec-Fetch-Site', 'none')
+                if (fetch_site not in ('same-origin', 'none') or
+                        (self.headers.get('Origin') and not self.same_origin())):
+                    return self.deny(403, 'cross-origin')
+            if path.startswith('/swipe/api/'):
+                return self.swipe_api(path, query)
             if path in ('/api/index', '/api/health'):
                 svc.refresh()
             if path == '/api/index':
@@ -579,31 +606,85 @@ def make_handler(svc: Service):
                 return self.json({'hosts': svc.hosts(), 'entries': len(svc.merged)})
             return self.static(path)
 
-        def static(self, path: str):
-            if path in ('/', ''):
-                return self.send(302, b'', headers={'Location': '/chats/'})
-            if path == '/app' or path.startswith('/app/'):
-                target = '/chats/' + path[len('/app/'):] if path.startswith('/app/') else '/chats/'
-                return self.send(301, b'', headers={'Location': target})
-            # Allowlist: files shipped in app/, under /chats/, plus the service worker at the root.
-            if path == '/sw.js':
-                rel = 'sw.js'
-            elif path.startswith('/chats/'):
-                rel = path[len('/chats/'):] or 'index.html'
-            else:
+        @staticmethod
+        def chat_api(path):
+            return path.removeprefix('/chats') if path.startswith('/chats/api/') else path
+
+        def redirect(self, target, url, code=302):
+            if url.query:
+                target += '?' + url.query
+            self.send(code, headers={'Location': target, 'Cache-Control': 'no-store'})
+
+        def home(self, url):
+            path = url.path
+            group = path.split('/')[1] if path.startswith('/') else ''
+            if group in ('chats', 'swipe') and (path == f'/{group}/api' or path.startswith(f'/{group}/api/')):
                 return self.deny(404, 'not found')
-            if cfg['dev']:
-                svc.load_app()
-            body = svc.app_files.get(rel)
-            if body is None:
-                return self.deny(404, 'not found')
-            ext = Path(rel).suffix
-            headers = {'Content-Security-Policy': app_csp, 'X-Frame-Options': 'DENY',
-                       'Cache-Control': 'no-cache'}
-            if rel == 'sw.js':
+            if app_paths.get(group):
+                target = path if path != f'/{group}' else path + '/'
+                return self.redirect(app_paths[group] + target, url)
+            name = home_files.get(path)
+            if name:
+                try:
+                    body = (cfg['home_index'] if path == '/' else BASE / 'home' / name).read_bytes()
+                except OSError:
+                    return self.deny(404, 'not found')
+                return self.asset(name, body)
+            return self.deny(404, 'not found')
+
+        def asset(self, name, body, root_worker=False):
+            ext = Path(name).suffix.lower()
+            headers = {'Content-Security-Policy': app_csp, 'X-Frame-Options': 'DENY', 'Cache-Control': 'no-cache'}
+            if root_worker:
                 headers['Service-Worker-Allowed'] = '/'
             self.send(200, body, types.get(ext, 'application/octet-stream'), headers,
-                      compressible=ext not in ('.woff2', '.png'))
+                      compressible=ext not in ('.woff2', *IMAGE_TYPES))
+
+        def static(self, path: str):
+            url = urlsplit(self.path)
+            if path in ('/', ''):
+                return self.redirect('/chats/', url)
+            if path == '/app/sw.js':
+                return self.asset('legacy-sw.js', svc.app_files['legacy-sw.js'])
+            if path == '/app' or path.startswith('/app/'):
+                return self.redirect('/chats/' + path.removeprefix('/app').lstrip('/'), url, 301)
+            if path in ('/chats', '/swipe'):
+                return self.redirect(path + '/', url)
+            if cfg['dev']:
+                svc.load_app()
+            if path == '/sw.js':  # Existing root registrations need a compatible upgrade path.
+                return self.asset('sw.js', svc.app_files['sw.js'], root_worker=True)
+            _, group, rel = path.split('/', 2) if path.count('/') >= 2 else ('', '', '')
+            files = {'chats': svc.app_files, 'swipe': svc.swipe_files, 'shared': svc.shared_files}.get(group, {})
+            rel = rel or 'index.html'
+            body = files.get(rel)
+            if body is None:
+                return self.deny(404, 'not found')
+            self.asset(rel, body)
+
+        def swipe_api(self, path, query, batch=()):
+            try:
+                if path == '/swipe/api/deck':
+                    deck = svc.swipe.deck()
+                    tag = '"' + hashlib.sha256(json.dumps(deck).encode()).hexdigest()[:24] + '"'
+                    if self.headers.get('If-None-Match') == tag:
+                        return self.send(304, headers={'ETag': tag, 'Cache-Control': 'no-store'})
+                    return self.json(deck, headers={'ETag': tag})
+                if path == '/swipe/api/events':
+                    return self.json(svc.swipe.sync(int(query.get('since', ['0'])[0]), batch))
+                if path.startswith('/swipe/api/media/'):
+                    revision, _, name = path.removeprefix('/swipe/api/media/').partition('/')
+                    body, kind = svc.swipe.media(unquote(name), revision)
+                    return self.send(200, body, kind, {'Content-Security-Policy': "sandbox; default-src 'none'",
+                                                      'Cache-Control': 'private, max-age=31536000, immutable'},
+                                     compressible=False)
+            except JournalError as error:
+                return self.deny(503, str(error))
+            except (ValueError, TypeError) as error:
+                return self.deny(400, str(error))
+            except OSError:
+                return self.deny(503, 'Swipe storage unavailable')
+            return self.deny(404, 'not found')
 
         def index(self, query: dict):
             if not svc.index_body:
@@ -645,19 +726,34 @@ def make_handler(svc: Service):
             self.close_connection = True
             if not self.authorized():
                 return self.deny(403, 'forbidden')
-            if urlsplit(self.path).path != '/api/state':
+            url = urlsplit(self.path)
+            path = self.chat_api(url.path)
+            if self.headers.get('Host') == home_host or path not in ('/api/state', '/swipe/api/events'):
                 return self.deny(404, 'not found')
             if not self.same_origin():
                 return self.deny(403, 'cross-origin')
             if self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
                 return self.deny(415, 'json only')
-            size = int(self.headers.get('Content-Length') or 0)
-            if not 0 < size <= 4 * 1024 * 1024:
-                return self.deny(413, 'too large')
             try:
-                device, changes = validate_changes(json.loads(self.rfile.read(size)))
-            except (ValueError, TypeError) as e:
-                return self.deny(400, str(e))
+                size = int(self.headers.get('Content-Length') or 0)
+            except ValueError:
+                return self.deny(400, 'invalid content length')
+            if not 0 < size <= 4 * 1024 * 1024 or self.headers.get('Transfer-Encoding'):
+                return self.deny(413, 'invalid body size')
+            self.connection.settimeout(15)
+            try:
+                raw = self.rfile.read(size)
+                if len(raw) != size:
+                    return self.deny(400, 'incomplete request body')
+                body = json.loads(raw)
+                if path == '/swipe/api/events':
+                    batch = body.get('events') if isinstance(body, dict) else None
+                    if not isinstance(batch, list) or len(batch) > 25:
+                        return self.deny(400, 'expected up to 25 events')
+                    return self.swipe_api(path, parse_qs(url.query), batch)
+                device, changes = validate_changes(body)
+            except (ValueError, TypeError, AttributeError) as error:
+                return self.deny(400, str(error))
             self.json(svc.store.put(device, changes))
 
     return Handler

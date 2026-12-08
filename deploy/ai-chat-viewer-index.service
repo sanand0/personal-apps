@@ -4,6 +4,6 @@ OnFailure=timer-failure-notify@%n.service
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/uv run --script %h/code/ai-chat-viewer/acv.py index --settle
+ExecStart=%h/.local/bin/uv run --script %h/code/personal-apps/acv.py index --settle
 Nice=10
 TimeoutStartSec=5min

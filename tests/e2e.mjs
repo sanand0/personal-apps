@@ -5,7 +5,7 @@ import { parseConversation } from '../app/parse.js';
 
 const BASE = (process.argv[2] ?? 'http://127.0.0.1:8799').replace(/\/$/, '');
 const ONLY = process.env.ONLY?.split(',');
-const { webSocketDebuggerUrl } = await (await fetch('http://localhost:9222/json/version')).json();
+const { webSocketDebuggerUrl } = await (await fetch(process.env.CDP_URL || 'http://localhost:9222/json/version')).json();
 const ws = new WebSocket(webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener('open', r, { once: true }));
 let nextId = 0;
@@ -319,7 +319,10 @@ try {
     await sleep(250);
     const shown = await A.eval(`(() => { const li = document.querySelector('#results li');
       return { menu: getComputedStyle(li.querySelector('.acts .chat-menu')).opacity, star: li.querySelector('.acts .star').getBoundingClientRect().x }; })()`);
-    check('desktop row actions appear on hover; title uses most of the row', hover.before === '0' && shown.menu === '1' && hover.title > hover.row * 0.75,
+    const hoverCapable = await A.eval("matchMedia('(hover: hover) and (pointer: fine)').matches");
+    check(hoverCapable ? 'desktop row actions appear on hover; title uses most of the row' :
+      'row actions stay visible without a fine hover pointer',
+      hover.before === (hoverCapable ? '0' : '1') && shown.menu === '1' && hover.title > hover.row * 0.75,
       `opacity ${hover.before} → ${shown.menu}; title ${Math.round(hover.title)} of ${Math.round(hover.row)} px`);
     check('the star stays put when the menu appears', hover.star === shown.star, `star x ${hover.star} → ${shown.star}`);
 

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#edf0e7">
+  <title>Anand's Apps</title>
+  <script type="application/json" id="shortcuts">
+  {
+    "Apps": [
+      {"name":"Chats","url":"/chats/","icon":"chats","description":"Read and listen to AI conversations"},
+      {"name":"Swipe","url":"/swipe/","icon":"swipe","description":"Make decisions"},
+      {"name":"Tailrun","url":"/tailrun/","icon":"terminal","description":"Run tools and commands"},
+      {"name":"Files","url":"/~/","icon":"folder","description":"Browse Plutonium"}
+    ],
+    "Folders": [
+      {"name":"Documents","url":"/~/Documents/"},
+      {"name":"Code","url":"/~/code/"},
+      {"name":"Dropbox","url":"/~/Dropbox/"},
+      {"name":"Downloads","url":"/~/Downloads/"},
+      {"name":"Notes","url":"/~/Dropbox/notes/"},
+      {"name":"App data","url":"/~/Dropbox/Apps/"}
+    ]
+  }
+  </script>
+  <link rel="stylesheet" href="/home.css">
+  <script type="module" src="/home.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Anand's Apps</h1>
+      <button type="button" id="theme" aria-label="Toggle light and dark theme" title="Toggle light and dark theme">◐</button>
+    </header>
+    <div id="groups"></div>
+    <noscript>Enable JavaScript to display shortcuts.</noscript>
+  </main>
+</body>
+</html>

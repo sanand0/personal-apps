@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <symbol id="chats" viewBox="0 0 24 24">
+    <path d="M15 14H7l-4 3V5h12v9Zm3-5h3v12l-4-3h-6v-1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="swipe" viewBox="0 0 24 24">
+    <path d="m7 4 13 2-2 14L5 18 7 4ZM4 7l-1 9m7-4h6m-3-3 3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="terminal" viewBox="0 0 24 24">
+    <path d="M3 5h18v14H3V5Zm4 4 3 3-3 3m6 0h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="folder" viewBox="0 0 24 24">
+    <path d="M3 18V6h6l2 3h9v2m-17 7 3-7h16l-3 7H3Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+  </symbol>
+</svg>

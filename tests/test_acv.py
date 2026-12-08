@@ -161,6 +161,9 @@ class Http(unittest.TestCase):
         cfg = acv.load_config(str(tmp / 'none.json'))
         cfg.update(docs=local_docs, cache=tmp / 'cache', db=tmp / 'state.sqlite', host='plutonium', users=[cls.USER],
                    origin=cls.ORIGIN, upstreams=[{'name': 'graphene', 'url': f'http://127.0.0.1:{cls.upstream.server_port}'}])
+        cfg.update(home_origin='https://plutonium.example', tailrun_origin='https://plutonium.example:10000',
+                   home_index=tmp / 'launcher.html', swipe=tmp / 'swipe')
+        cfg['home_index'].write_text('Launcher before edit')
         cls.svc = acv.Service(cfg)
         cls.svc.refresh_local()
         for u in cls.svc.upstreams:
@@ -184,6 +187,36 @@ class Http(unittest.TestCase):
         data = r.read()
         conn.close()
         return r.status, dict(r.getheaders()), data
+
+    def test_origins_launcher_edits_and_namespaced_routes(self):
+        home = {'Host': 'plutonium.example'}
+        status, headers, body = self.req('GET', '/', headers=home)
+        self.assertEqual(status, 200)
+        self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
+        self.assertEqual(body, b'Launcher before edit')
+        self.svc.cfg['home_index'].write_text('Launcher after edit')
+        self.assertEqual(self.req('GET', '/', headers=home)[2], b'Launcher after edit')
+        for path, target in [
+            ('/chats/listen.html?chat=abc', self.ORIGIN + '/chats/listen.html?chat=abc'),
+            ('/swipe?view=history', self.ORIGIN + '/swipe/?view=history'),
+            ('/tailrun/editor/?x=1', 'https://plutonium.example:10000/tailrun/editor/?x=1'),
+        ]:
+            status, headers, _ = self.req('GET', path, headers=home)
+            self.assertEqual(status, 302)
+            self.assertEqual(headers['Location'], target)
+        for path in ('/~/Documents/', '/chats/api/state', '/swipe/api/events', '/api/state'):
+            self.assertEqual(self.req('GET', path, headers=home)[0], 404)
+            self.assertEqual(self.req('POST', path, headers=home)[0], 404)
+        for origin in ('https://plutonium.example', 'https://plutonium.example:10000'):
+            for path in ('/chats/api/state', '/swipe/api/events'):
+                h = {'Origin': origin, 'Sec-Fetch-Site': 'same-site'}
+                self.assertEqual(self.req('GET', path, headers=h)[0], 403)
+                self.assertEqual(self.req('POST', path, headers=h)[0], 403)
+        self.assertEqual(self.req('GET', '/chats/api/state')[0], 200)
+        self.assertEqual(self.req('GET', '/api/state')[0], 200)
+        self.assertEqual(self.req('GET', '/swipe/api/events')[0], 200)
+        self.assertNotIn('Service-Worker-Allowed', self.req('GET', '/chats/sw.js')[1])
+        self.assertNotIn('Service-Worker-Allowed', self.req('GET', '/swipe/sw.js')[1])
 
     def test_auth_and_host(self):
         self.assertEqual(self.req('GET', '/api/health', auth=False)[0], 403)

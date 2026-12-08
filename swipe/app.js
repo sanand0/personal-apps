@@ -1,0 +1,296 @@
+import { cardKey, empty, project } from './model.js';
+import { db, mediaUrl, sync } from './sync.js';
+import { element, markdown, reference } from './markdown.js';
+
+const $ = (id) => document.getElementById(id);
+const content = $('content');
+const dialog = $('comment');
+let state, view, active, editing, revealed, busy = false, syncing = false;
+let syncError = '', timer, backoff = 3000;
+const registration = navigator.serviceWorker?.register('/swipe/sw.js', { type: 'module' }).catch(() => null);
+if (location.protocol === 'https:' && location.port === '8443') {
+  $('home-link').href = `https://${location.hostname}/`;
+}
+
+const theme = localStorage.getItem('swipe-theme');
+if (theme) document.documentElement.dataset.theme = theme;
+$('theme').onclick = () => {
+  const dark = document.documentElement.dataset.theme
+    ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.dataset.theme = dark ? 'light' : 'dark';
+  localStorage.setItem('swipe-theme', document.documentElement.dataset.theme);
+};
+
+function preferences() {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  return { page: hash.get('view') === 'history' ? 'history' : 'queue', category: hash.get('category') ?? '' };
+}
+
+function navigate(changes) {
+  const { page, category } = { ...preferences(), ...changes };
+  const hash = new URLSearchParams();
+  if (page === 'history') hash.set('view', page);
+  if (category) hash.set('category', category);
+  history.replaceState(null, '', hash.size ? '#' + hash : location.pathname + location.search);
+  revealed = undefined;
+  render();
+}
+
+function button(label, action, key, className = '') {
+  const control = element('button', label, className);
+  control.type = 'button';
+  control.onclick = action;
+  if (key) control.append(document.createTextNode(' '), element('kbd', key));
+  return control;
+}
+
+function voteButtons(card, selected) {
+  const row = element('div', undefined, 'choices');
+  for (const [option, key] of [['a', '←'], ['b', '→']]) {
+    const control = button(card[option], () => act(card, 'vote', { option }), key, 'option option-' + option);
+    if (selected) control.setAttribute('aria-pressed', String(selected === option));
+    row.append(control);
+  }
+  return row;
+}
+
+function currentCard(card) {
+  const entry = view.byCard.get(cardKey(card));
+  const article = element('article', undefined, 'card');
+  if (card.category) article.append(element('p', card.category, 'category'));
+  article.append(element('h2', card.question));
+  if (card.context || card.sources?.length || card.media?.length) {
+    const details = element('details');
+    details.append(element('summary', 'Context and sources'));
+    if (card.context) details.append(markdown(card.context));
+    for (const name of card.media ?? []) {
+      const image = element('img');
+      image.src = mediaUrl(card, name);
+      image.alt = name;
+      image.loading = 'lazy';
+      details.append(image);
+    }
+    for (const source of card.sources ?? []) {
+      details.append(element('p'));
+      details.lastChild.append(reference(source, source));
+    }
+    article.append(details);
+  }
+  article.append(voteButtons(card));
+  const actions = element('div', undefined, 'actions');
+  actions.append(button('Equal', () => act(card, 'vote', { option: 'equal' }), '='),
+    button('Skip', () => act(card, 'skip'), 'S'),
+    button(entry?.comments.at(-1)?.comment ? 'Edit comment' : 'Comment', () => comment(card), 'C'));
+  article.append(actions);
+  attachSwipe(article, card);
+  return article;
+}
+
+function attachSwipe(article, card) {
+  let start;
+  article.onpointerdown = (event) => {
+    if (event.pointerType === 'mouse' || !event.isPrimary ||
+        event.target.closest('button, a, summary, details')) return;
+    start = { x: event.clientX, y: event.clientY };
+    article.setPointerCapture(event.pointerId);
+  };
+  article.onpointercancel = () => { start = undefined; article.style.removeProperty('translate'); };
+  article.onpointermove = (event) => {
+    if (start && Math.abs(event.clientX - start.x) > Math.abs(event.clientY - start.y)) {
+      article.style.translate = `${Math.max(-75, Math.min(75, (event.clientX - start.x) / 2))}px`;
+    }
+  };
+  article.onpointerup = (event) => {
+    if (!start) return;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    article.onpointercancel();
+    if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      void act(card, 'vote', { option: dx < 0 ? 'a' : 'b' });
+    }
+  };
+}
+
+function buildHistory(category) {
+  const entries = [...view.byCard.values()].filter((entry) => (!category || entry.snapshot.category === category)
+    && (entry.votes.length || entry.comments.length || entry.skipped !== undefined));
+  const fragment = document.createDocumentFragment();
+  for (const entry of entries.sort((a, b) => b.position - a.position)) {
+    const card = entry.snapshot;
+    const present = state.cards.find((item) => item.id === card.id);
+    const votes = entry.votes;
+    const comments = entry.comments;
+    const details = element('details', undefined, 'history-entry');
+    const summary = element('summary', card.question);
+    const label = votes.at(-1)?.answer ?? (comments.length ? 'Commented' : 'Skipped');
+    summary.append(element('span', label, 'history-answer'));
+    details.append(summary);
+    if (!present || present.rev !== card.rev) details.append(element('p', 'Earlier card revision', 'status'));
+    if (votes.length > 1 || comments.length > 1) details.append(element('p', 'Concurrent edits', 'category'));
+    for (const vote of votes) details.append(element('p', vote.answer));
+    for (const note of comments) if (note.comment) details.append(element('p', note.comment, 'history-comment'));
+    const actions = element('div', undefined, 'actions');
+    actions.append(button('Equal', () => act(card, 'vote', { option: 'equal' })),
+      button('Edit comment', () => comment(card)));
+    details.append(voteButtons(card, votes.at(-1)?.option), actions);
+    fragment.append(details);
+  }
+  if (!entries.length) fragment.append(element('p', 'Your decisions and comments will appear here.', 'empty'));
+  return fragment;
+}
+
+let contentKey;
+function render() {
+  const { page, category } = preferences();
+  view = project(state);
+  const current = $('category');
+  const categories = [...new Set([...state.cards, ...[...view.byCard.values()].map((entry) => entry.snapshot)]
+    .map((card) => card.category).filter(Boolean))].sort();
+  current.replaceChildren(...['', ...categories].map((name) => {
+    const option = element('option', name || 'All categories');
+    option.value = name;
+    return option;
+  }));
+  current.value = category;
+  $('queue-tab').setAttribute('aria-pressed', String(page === 'queue'));
+  $('history-tab').setAttribute('aria-pressed', String(page === 'history'));
+  const queue = view.queue.filter((card) => !category || card.category === category);
+  active = page === 'queue' ? queue[0] : undefined;
+  const pending = state.pending.filter((event) => !event.acked).length;
+  const syncLabel = syncing ? 'Syncing…' : syncError ? 'Waiting to sync' : pending ? `${pending} to sync` : state.etag ? 'Synced' : 'Connecting…';
+  $('status').textContent = `${queue.length} remaining · ${syncLabel}`;
+  $('warning').hidden = !state.warning && !syncError;
+  $('warning').textContent = state.warning || syncError;
+  $('undo').disabled = busy || !view.undo;
+  $('sync').disabled = syncing;
+  // Leave open details, focused inputs and scroll position intact during routine syncs.
+  const nextKey = JSON.stringify([page, category, state.etag, state.events.at(-1)?.id,
+    state.pending.map((event) => event.id), active?.id, revealed?.id]);
+  if (nextKey === contentKey) return;
+  contentKey = nextKey;
+  if (page === 'history') {
+    const opened = [...content.querySelectorAll('details[open] summary')].map((node) => node.firstChild.textContent);
+    content.replaceChildren(buildHistory(category));
+    for (const node of content.querySelectorAll('details')) {
+      node.open = opened.includes(node.firstChild.firstChild.textContent);
+    }
+  } else if (revealed) {
+    const article = element('article', undefined, 'card');
+    article.append(element('p', 'After your choice', 'category'), element('h2', revealed.question),
+      markdown(revealed.reveal), button('Next card', () => { revealed = undefined; render(); }, '↵'));
+    content.replaceChildren(article);
+  } else if (active) {
+    content.replaceChildren(currentCard(active));
+  } else {
+    content.replaceChildren(element('p', state.etag ? 'You’re caught up.' : 'Opening your deck…', 'empty'));
+  }
+}
+
+async function act(card, op, fields = {}) {
+  if (busy) return;
+  busy = true;
+  try {
+    state = await db((latest) => {
+      const event = { ...fields, id: crypto.randomUUID(), device: latest.device,
+        seen: latest.cursor, op, snapshot: card, rev: card.rev, time: new Date().toISOString() };
+      if (op === 'vote') event.answer = fields.option === 'equal' ? 'Equal' : card[fields.option];
+      return { ...latest, pending: [...latest.pending, event] };
+    });
+    if (op === 'vote' && card.reveal && active && cardKey(card) === cardKey(active)) revealed = card;
+    if (op === 'undo') revealed = undefined;
+    $('feedback').textContent = { vote: 'Choice saved', skip: 'Moved to the end', comment: 'Comment saved', undo: 'Undone' }[op];
+    globalThis.navigator.vibrate?.(12);
+    queueSync(400);
+    void registration?.then((reg) => reg?.sync?.register('swipe-outbox')).catch(() => {});
+  } catch (error) {
+    $('feedback').textContent = `Couldn’t save: ${error.message}`;
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+function comment(card) {
+  editing = card;
+  dialog.returnValue = '';
+  $('note').value = view.byCard.get(cardKey(card))?.comments.at(-1)?.comment ?? '';
+  dialog.showModal();
+}
+dialog.onclose = () => {
+  if (dialog.returnValue === 'save') void act(editing, 'comment', { comment: $('note').value });
+};
+
+function undo() {
+  if (view.undo) void act(view.undo.snapshot, 'undo', { target: view.undo.id });
+}
+
+function queueSync(delay = 0) {
+  clearTimeout(timer);
+  timer = setTimeout(runSync, delay);
+}
+
+async function runSync() {
+  if (syncing) {
+    queueSync(1000);
+    return;
+  }
+  syncing = true;
+  render();
+  try {
+    await sync();
+    syncError = '';
+    backoff = 3000;
+    if ((await db()).pending.some((event) => !event.acked)) queueSync();
+  } catch (error) {
+    syncError = error.message;
+    queueSync(backoff);
+    backoff = Math.min(backoff * 2, 120000);
+  } finally {
+    syncing = false;
+    state = await db();
+    render();
+  }
+}
+
+async function start() {
+  state = await db((value) => value ?? empty());
+  $('queue-tab').onclick = () => navigate({ page: 'queue' });
+  $('history-tab').onclick = () => navigate({ page: 'history' });
+  $('category').onchange = (event) => navigate({ category: event.target.value });
+  $('undo').onclick = undo;
+  $('sync').onclick = () => queueSync();
+  window.addEventListener('hashchange', render);
+  window.addEventListener('online', () => queueSync());
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) queueSync(); });
+  setInterval(() => { if (!document.hidden && !syncError) queueSync(); }, 30000);
+  if (typeof BroadcastChannel === 'function') {
+    new BroadcastChannel('swipe').onmessage = async () => { state = await db(); render(); };
+  }
+  document.addEventListener('keydown', (event) => {
+    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || dialog.open ||
+        event.target.closest('input, textarea, select, [contenteditable]')) return;
+    const key = event.key.toLowerCase();
+    if (key === 'u') return undo();
+    if (revealed && key === 'enter' && event.target === document.body) {
+      revealed = undefined;
+      return render();
+    }
+    if (!active || revealed) return;
+    const options = { arrowleft: 'a', arrowright: 'b', '=': 'equal' };
+    if (options[key]) {
+      event.preventDefault();
+      void act(active, 'vote', { option: options[key] });
+    } else if (key === 's') {
+      event.preventDefault();
+      void act(active, 'skip');
+    } else if (key === 'c') {
+      event.preventDefault();
+      comment(active);
+    }
+  });
+  render();
+  queueSync();
+  void navigator.storage?.persist?.();
+}
+
+start().catch((error) => { content.textContent = `Couldn’t open local storage: ${error.message}`; });

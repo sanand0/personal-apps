@@ -1,0 +1,11 @@
+{
+  "name": "Swipe",
+  "short_name": "Swipe",
+  "id": "/swipe/",
+  "scope": "/swipe/",
+  "start_url": "/swipe/",
+  "display": "standalone",
+  "background_color": "#f4f0e7",
+  "theme_color": "#f4f0e7",
+  "icons": [{"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]
+}

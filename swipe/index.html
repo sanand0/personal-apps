@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f0e7">
+  <title>Swipe</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <a id="home-link" href="/chats/">Apps</a>
+    <h1>Swipe</h1>
+    <button type="button" id="theme" title="Toggle light and dark theme" aria-label="Toggle light and dark theme">◐</button>
+  </header>
+  <main>
+    <nav aria-label="Swipe views">
+      <button id="queue-tab" type="button">Queue</button>
+      <button id="history-tab" type="button">History</button>
+      <label><span class="sr-only">Category</span><select id="category"></select></label>
+    </nav>
+    <div id="status" class="status" role="status"></div>
+    <p id="warning" role="status" hidden></p>
+    <section id="content" aria-label="Decisions">
+      <p>Opening your deck…</p>
+    </section>
+    <div id="action-bar">
+      <button id="undo" type="button">Undo <kbd>U</kbd></button>
+      <button id="sync" type="button">Sync now</button>
+    </div>
+    <p id="feedback" role="status"></p>
+  </main>
+  <dialog id="comment">
+    <form method="dialog">
+      <h2>Comment</h2>
+      <label for="note" class="sr-only">Comment</label>
+      <textarea id="note" rows="5" maxlength="12000" autofocus></textarea>
+      <div class="actions">
+        <button value="cancel">Cancel</button>
+        <button value="save">Save comment</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

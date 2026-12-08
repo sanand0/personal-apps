@@ -1,10 +1,54 @@
-# AI Chat Viewer
+# Personal Apps
 
-A private, offline-first PWA for reading and listening to my ChatGPT and Claude conversations, which [`claudecli backup` / `chatcli backup`](../scripts/README.md) save as Markdown in `~/Documents/{chatgpt,claude}/`.
+Private tools on Plutonium. Chats reads and plays AI conversations. Swipe records decisions from a deck you can use offline.
 
-**URL:** <https://plutonium.tail87dc61.ts.net:8443/> (tailnet only). It's a separate origin from Tailrun (`:443`).
+| URL | Service |
+| --- | --- |
+| [Anand's Apps](https://plutonium.tail87dc61.ts.net/) | Launcher, with redirects to the app origins |
+| [Files](https://plutonium.tail87dc61.ts.net/~/) | Direct Tailscale Serve home-directory mount |
+| [Chats](https://plutonium.tail87dc61.ts.net:8443/chats/) | Search, read and listen to AI conversations |
+| [Swipe](https://plutonium.tail87dc61.ts.net:8443/swipe/) | Decide, comment and review |
+| [Tailrun](https://plutonium.tail87dc61.ts.net:10000/tailrun/) | Existing command runner on its own origin |
 
-Why: the ChatGPT and Claude apps lose my place when I switch between chats, and their read-aloud truncates long replies. This keeps a reading position per chat, resumes across devices and works offline. It also renders a plain article for Edge Read Aloud.
+The existing loopback Python server on Plutonium port 8768 handles the launcher and apps. It selects the route by the exact Host forwarded by Tailscale. Port 443 serves the launcher and redirects, and direct mounts such as `/~/` take precedence. Both app UIs and data APIs live on 8443. Tailrun still listens on loopback 8767, with HTTPS port 10000. Tailscale Serve stays tailnet-only.
+
+## Edit the launcher
+
+On Plutonium, edit the JSON inside the `shortcuts` element in `%USERPROFILE%\.config\personal-apps\home\index.html`. The server reads this file on each request. Reorder groups and shortcuts by moving their JSON entries. Each shortcut needs `name` and `url`. Optional `icon` values are `chats`, `swipe`, `terminal` and `folder`. A group with icons or descriptions uses cards. URLs can be relative paths or full HTTP(S) URLs.
+
+Deployment seeds the file from [home/index.html](home/index.html) only when it is absent. Edits to the deployed copy survive subsequent releases. CSS, JavaScript and icons come from the live release. To change defaults for fresh installs, edit `home/index.html` in Git too.
+
+## Swipe
+
+Use the option buttons or swipe across the question. The arrow keys choose A or B, `=` picks Equal, `S` skips, `C` opens the comment field, and `U` undoes your last recorded action on this browser. Use the normal keyboard dictation feature in the comment field. History lets you revise votes and comments and inspect simultaneous answers. Open the app online once and wait for the deck to sync before going offline. Use your browser’s install or home-screen control.
+
+### Private data
+
+`~/Dropbox/Apps/swipe/` on Plutonium contains:
+
+- `pending.jsonl` holds one card per line, in initial queue order.
+- `decisions-YYYY-MM.jsonl` holds server-ordered events, partitioned by the server’s UTC acceptance month.
+- `media/` holds optional raster images. Use a new filename for a new version if older cards should retain access to the old attachment.
+
+```jsonl
+{"id":"wrap-001","category":"Writing","question":"Which year-end article first?","a":"Things that surprised me","b":"Decisions I changed my mind on","context":"Both drafts have three **source-checked** examples.","tags":["2026"],"sources":["https://example.org/draft"],"media":["draft.png"],"reveal":"Earlier notes favored the first opening."}
+```
+
+The deck requires `id`, `question`, `a`, and `b`. IDs use letters, digits, hyphens and underscores. The server computes `rev` from the question, options, context, reveal, sources and attachment contents. Use the same ID when revising the same underlying question. File ordering, category and tags can change without resetting a prior answer. Markdown formatting renders as DOM nodes, raw HTML stays text, and images use local attachments. Use a final newline and atomically replace the file from a validated temporary sibling.
+
+Each event has `id`, `device`, `op`, `seen` (the client's last server cursor), `time` with timezone, `card`, `rev`, `question`, and `snapshot` (the card as answered). The server adds `seq` and `accepted`. A vote adds `option` (stable slots `a`, `b` or `equal`) and `answer` text. A comment adds `comment` (empty clears it). Undo adds the original event’s ID as `target`. Skip needs no additional field.
+
+```jsonl
+{"id":"evt-001","device":"phone","op":"vote","seen":0,"time":"2026-12-08T09:42:00+08:00","card":"example","rev":"17ccce21061fba737e35b721","question":"Which version?","snapshot":{"id":"example","question":"Which version?","a":"Draft A","b":"Draft B","rev":"17ccce21061fba737e35b721"},"option":"b","answer":"Draft B","seq":1,"accepted":"2026-12-08T01:42:02+00:00"}
+```
+
+Plutonium is the sole event writer. It verifies event IDs, flushes the journal before acknowledgment, and rebuilds the cursor from the log after a restart. Other devices and agents can read the log. Edits use IndexedDB first, then sync in sequence with an idempotent outbox. Concurrent votes and comments on the same revision remain visible in History. A subsequent edit that has seen those events resolves the current view while the journal keeps every action. Skip moves a card to the end by event order. Targeted undo restores the previous projection without altering someone else’s event.
+
+With a bad deck or a Dropbox conflicted copy, Swipe serves its last validated deck and shows a warning. Resolve the conflict by merging both pending versions in a text editor. Work on one machine at a time when possible. The server stops accepting decisions if it finds a decision journal conflict or a complete corrupt record. It quarantines only an unterminated final record in the newest journal to a `*.partial` file. Preserve evidence before repairing a journal. Dropbox and the browser manage different copies, so persistent browser storage is best effort and browsers may evict offline copies.
+
+For the next deck, open [prompts.md](prompts.md#prepare-tomorrows-swipe-deck) and ask an agent to **run “Prepare tomorrow’s Swipe deck” now**. The prompt reads recent work, retains useful unanswered cards, learns from interactions, and updates the private Dropbox file. It has no automation schedule.
+
+## Chats
 
 ## How it works
 
@@ -24,7 +68,7 @@ graphene (primary)                            plutonium (canonical origin)      
 - **Plutonium** does no idle work. When a reader asks for the index, it re-checks Graphene's `index.json` (at most every 15 s; a cheap 304 when unchanged) and re-stats its own copy in the background every 5 min, or every 30 s while Graphene is down.
 - **Plutonium** serves the app and routes `/api/c/<id>` to Graphene when Graphene has the newest copy. It falls back to its own files after a 2.5 s timeout, on a 404, or for 30 s after a failure. It tells the client which host answered (`X-Chat-Host`), the copy's `X-Chat-Mtime`, and whether it's an older replica (`X-Chat-Stale`).
 - **The client** shows cached content immediately and checks for updates in the background. It never replaces a newer cached copy with an older replica. Index updates are deltas (`?since=`), and chats are revalidated with ETags.
-- **Machine config** lives outside the code in `~/.config/ai-chat-viewer/config.json`, installed from `deploy/config.<host>.json`.
+- **Machine config** lives outside the code in `~/.config/ai-chat-viewer/config.json`, with reference defaults in `deploy/config.<host>.json`.
 
 ## Features
 
@@ -41,26 +85,43 @@ graphene (primary)                            plutonium (canonical origin)      
 - Offline: the app shell is in the service worker. The index and reading state are kept forever; chats are kept 7 days after last access unless starred. Star a chat (the ☆ on each row, or the ⋮ menu) to keep it offline on every device: stars sync like reading state. The *Starred* filter lists them in your own order: drag a row to rearrange (touch: press and hold, then drag; keyboard: focus it and press Alt+↑/↓). The order is the star value itself, so a move rewrites only that chat and reorders on two devices merge. Recent and updated chats are prefetched.
 - Sync: local first, debounced, retried with backoff and on reconnect. Merges per chat and field by the time of the actual user edit.
 
-## Operate
+## Deploy and verify
 
-```bash
-just test         # Python + JS unit tests, Python/JS parser parity on all real files
-just deploy       # test → graphene (timer + serve) → plutonium (ssh) → smoke test
-just plutonium    # redeploy Plutonium only
-just e2e          # browser end-to-end tests on the canonical URL via CDP :9222, incl. Graphene failover
-just dev          # local loopback server at http://127.0.0.1:8799/chats/ (Graphene as upstream)
+Run from `~/code/personal-apps` on Graphene.
+
+```sh
+just test         # unit tests and parser parity
+just stage        # stage the working files, probe a temporary Windows loopback port
+just plutonium    # stage, back up, and install the separate Windows live copy
+just smoke        # check the existing Chats origin
+just routes       # isolate Tailrun first, then set the launcher routes
+just deploy       # normal redeploy: tests, Graphene mirror, Plutonium, Chats smoke
 ```
 
-- Graphene: `systemctl --user status ai-chat-viewer-index.path ai-chat-viewer-index.timer`; `journalctl --user -u ai-chat-viewer-index`.
-- Plutonium: scheduled task `AIChatViewer` runs `deploy/serve.cmd` and logs to `%LOCALAPPDATA%\ai-chat-viewer\serve.log`. The state DB is `~/.local/share/ai-chat-viewer/state.sqlite`.
-- `C:\code\ai-chat-viewer.live` serves the files copied by `just deploy`, including uncommitted changes. Pull updates in the separate Git checkout at `C:\code\ai-chat-viewer`.
-- One-time on Graphene (root): `sudo tailscale serve --bg --https=8443 ~/.local/share/ai-chat-viewer/www`. `just graphene` runs it only if the route is missing.
+- Plutonium Git worktree is `C:\code\personal-apps`; `C:\code\personal-apps.live` is the replaceable deployment. The existing limited `AIChatViewer` task runs `deploy/serve.cmd` and logs to `%LOCALAPPDATA%\ai-chat-viewer\serve.log`.
+- Chats keeps `~/.local/share/ai-chat-viewer/state.sqlite`, the legacy config directory, and the existing browser origin, manifest ID and IndexedDB. `/api/...` remains a compatibility alias for `/chats/api/...`. The legacy root worker is retired after the Chats-scoped worker and the offline `/app/` launch bridge are active.
+- Graphene serves `~/.local/share/ai-chat-viewer/www` directly on :8443. Check `systemctl --user status ai-chat-viewer-index.path ai-chat-viewer-index.timer` or `journalctl --user -u ai-chat-viewer-index`. The units point at the renamed checkout.
+- `just e2e` uses CDP and includes a live mirror interruption test by default. Set `ONLY=sw,offline,listen,sync,security` for browser checks without simulating a mirror outage. Run `node tests/swipe-e2e.mjs <test-origin>` against a synthetic fixture with the three card questions named in the test. Both accept `CDP_URL`.
+- To add an app, give it a directory and its own service worker scope. Register its static assets and API routes in `make_handler` and add a launcher shortcut. Chats lives in `app/`; Swipe lives in `swipe/` and shares the IndexedDB transaction helper under `shared/`.
+
+### Roll back
+
+Each install prints its backup path under `C:\code\personal-apps.backups`. Use that exact path from Graphene:
+
+```sh
+ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.live/deploy/plutonium.ps1 -Mode Rollback -Backup C:/code/personal-apps.backups/<timestamp>'
+just smoke
+```
+
+This restores the prior task, configuration and live release from that backup. The first install keeps the previous deployment in `C:\code\ai-chat-viewer.live`. Rollback preserves writes to the existing SQLite DB and Swipe journal. If the database itself needs recovery, stop `AIChatViewer`, move the current `state.sqlite`, `state.sqlite-wal` and `state.sqlite-shm` to a recovery folder together, copy the backup’s integrity-checked `state.sqlite` into the original DB location, then restart the task. Restoring that snapshot discards Chats writes after its backup time.
+
+A rollback to before the launcher removes the launcher’s port-443 root mount. It preserves the direct file mount, unrelated Serve mounts, and Tailrun on port 10000. The complete previous local Serve snapshot is in `serve-status.json`; the separate `serve-services.json` export covers named Tailscale services. Tailrun stays isolated during rollback.
 
 ## Security
 
 - Tailnet-only (no Funnel). Plutonium's service listens on loopback, requires `Tailscale-User-Login` ∈ `config.users`, and checks `Host` (DNS-rebinding guard).
-- The only write is `POST /api/state`. It requires a same-origin `Origin` and `Sec-Fetch-Site`, `application/json`, an allowlisted field and ID format, and size limits.
-- Static files come from an allowlist (`app/`, `/sw.js`). Chats are served as `text/plain` with `CSP: sandbox` and `nosniff`.
+- Writes to `/chats/api/state` and `/swipe/api/events` require same-origin requests, JSON, valid fields and IDs, and bounded bodies. App APIs reject cross-origin browser reads and writes.
+- Static files are allowlisted by directory and route. Chats are served as `text/plain` with `CSP: sandbox` and `nosniff`.
 - The app's CSP is `script-src 'self'`, with no external resources. Markdown is rendered escape-by-default: raw HTML is escaped, apart from a few attribute-less formatting tags and `<details>`. Links are http(s)/mailto only, and remote images are shown as links, never loaded.
 - The Graphene mirror (`:8443`) has no identity check of its own. Anything on the tailnet can read it, which today means only my devices (`root.node@`). If the tailnet is shared, restrict `graphene:8443` with a grant in the Tailscale ACL.
 - Conversation data, configs with state and the SQLite DB are never in this repo (`.gitignore`).

@@ -1,0 +1,110 @@
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from swipe_store import JournalError, SwipeStore, encoded, parse_deck
+
+
+class SwipeTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name) / 'swipe'
+        self.root.mkdir()
+        self.file = self.root / 'pending.jsonl'
+        self.cache = self.root.parent / 'last-deck.json'
+        self.store = SwipeStore(self.root, self.cache)
+        self.card = self.write_deck()
+
+    def write_deck(self, question='Which?', **fields):
+        row = dict(id='test-card', question=question, a='First', b='Second', **fields)
+        temp = self.file.with_suffix('.tmp')
+        temp.write_bytes(encoded(row) + b'\n')
+        temp.replace(self.file)
+        return self.store.deck()['cards'][0]
+
+    def event(self, id='evt-1', device='phone', seen=0, op='vote', **fields):
+        event = {'id': id, 'device': device, 'seen': seen, 'op': op, 'snapshot': self.card,
+                 'rev': self.card['rev'], 'time': '2026-12-08T09:42:00+08:00'}
+        return event | ({'option': 'b'} if op == 'vote' else {}) | fields
+
+    def test_deck_revision_and_last_good_across_restart(self):
+        original = self.card
+        self.assertEqual(original['rev'], self.write_deck(category='Reordered')['rev'])
+        changed = self.write_deck(question='Which next?')
+        self.assertNotEqual(original['rev'], changed['rev'])
+        self.file.write_bytes(b'{')
+        self.assertIn('incomplete', self.store.deck()['warning'])
+        self.assertEqual(SwipeStore(self.root, self.cache).deck()['cards'], [changed])
+        self.file.write_bytes(b'{bad}\n')
+        self.assertIn('line 1', self.store.deck()['warning'])
+        duplicate = encoded(original) + b'\n'
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            parse_deck(duplicate + duplicate)
+        self.write_deck(question='Which next?')
+        (self.root / 'pending (Laptop conflicted copy 2026-12-08).jsonl').touch()
+        self.assertIn('conflicted', self.store.deck()['warning'])
+        self.assertEqual(self.store.deck()['cards'], [changed])
+
+    def test_durable_idempotent_and_targeted_undo(self):
+        vote = self.event()
+        note = self.event('evt-2', op='comment', comment='Comment only')
+        skip = self.event('evt-3', op='skip')
+        undo = self.event('evt-4', op='undo', target='evt-1')
+        result = self.store.sync(0, [vote, note, skip, undo])
+        self.assertEqual(result['ack'], ['evt-1', 'evt-2', 'evt-3', 'evt-4'])
+        self.assertEqual(result['events'][0]['answer'], 'Second')
+        self.assertEqual(result['events'][1]['comment'], 'Comment only')
+        reopened = SwipeStore(self.root, self.cache)
+        self.assertEqual(reopened.sync(4, [vote])['ack'], ['evt-1'])
+        self.assertEqual(reopened.sync(4)['events'], [])
+        with self.assertRaisesRegex(ValueError, 'different'):
+            reopened.sync(4, [vote | {'option': 'a'}])
+        with self.assertRaisesRegex(ValueError, 'target'):
+            reopened.sync(4, [undo | {'id': 'evt-5', 'device': 'laptop'}])
+
+    def test_preserve_concurrent_answers_against_old_revision(self):
+        self.write_deck(question='Revised after both went offline?')
+        phone = self.event(option='a')
+        laptop = self.event('evt-2', device='laptop', option='b')
+        with ThreadPoolExecutor() as pool:
+            results = list(pool.map(lambda vote: self.store.sync(0, [vote]), [phone, laptop]))
+        self.assertEqual(len(results), 2)
+        result = self.store.sync(0)
+        self.assertEqual(result['cursor'], 2)
+        self.assertEqual({event['answer'] for event in result['events']}, {'First', 'Second'})
+        self.assertEqual({event['rev'] for event in result['events']}, {self.card['rev']})
+
+    def test_interrupted_tail_and_corrupt_complete_line(self):
+        self.store.sync(0, [self.event()])
+        path, = self.root.glob('decisions-*.jsonl')
+        with path.open('ab') as stream:
+            stream.write(b'{"id":"unfinished')
+        reopened = SwipeStore(self.root, self.cache)
+        self.assertEqual(reopened.sync(1, [self.event('evt-2')])['cursor'], 2)
+        quarantined, = path.parent.glob('*.partial')
+        self.assertEqual(quarantined.read_bytes(), b'{"id":"unfinished')
+        with path.open('ab') as stream:
+            stream.write(b'invalid\n')
+        with self.assertRaisesRegex(JournalError, 'Invalid history'):
+            reopened.sync(0)
+
+    def test_decision_conflict_and_media_version(self):
+        media = self.root / 'media'
+        media.mkdir()
+        image = media / 'one.png'
+        image.write_bytes(b'png-first')
+        first = self.write_deck(media=['one.png'])
+        self.assertEqual(self.store.media('one.png', first['mediaRevs']['one.png']), (b'png-first', 'image/png'))
+        image.write_bytes(b'png-changed')
+        self.assertNotEqual(self.store.deck()['cards'][0]['rev'], first['rev'])
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            self.store.media('one.png', first['mediaRevs']['one.png'])
+        (self.root / 'decisions-2026-12 (a conflicted copy).jsonl').touch()
+        with self.assertRaisesRegex(JournalError, 'conflicted'):
+            self.store.sync(0)
+
+
+if __name__ == '__main__':
+    unittest.main()

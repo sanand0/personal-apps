@@ -1,7 +1,7 @@
-# AI Chat Viewer. `just deploy` tests, then deploys to Graphene and Plutonium.
+# Personal Apps. `just deploy` tests, then deploys to Graphene and Plutonium.
 
 canonical := "https://plutonium.tail87dc61.ts.net:8443"
-scratch := env("TMPDIR", "/tmp") / "ai-chat-viewer-dev"
+scratch := env("TMPDIR", "/tmp") / "personal-apps-dev"
 
 # Refresh the shared browser-compatible Markdown converter after upstream changes.
 sync-rich:
@@ -12,21 +12,21 @@ sync-rich:
 
 # Unit tests (Python + JS) and Python/JS parser parity on the real corpus
 test:
-    for f in app/*.js; do node --check "$f" || exit 1; done
-    uv run --python 3.13 -m unittest discover -s tests -v 2>&1 | tail -5
+    for f in app/*.js home/*.js shared/*.js swipe/*.js; do node --check "$f" || exit 1; done
+    uv run --python 3.13 -m unittest discover -s tests -v
     node --test tests/*.test.js
     node tests/parity.mjs ~/.local/share/ai-chat-viewer/www/index.json ~/Documents
 
 # Local loopback server for development (http://127.0.0.1:8799/chats/), Graphene mirror as upstream
 dev:
     mkdir -p {{scratch}}
-    printf '{"host":"graphene-dev","dev":true,"port":8799,"cache":"%s/cache","db":"%s/state.sqlite","upstreams":[{"name":"graphene","url":"https://graphene.tail87dc61.ts.net:8443"}]}' "{{scratch}}" "{{scratch}}" > {{scratch}}/config.json
+    printf '{"host":"graphene-dev","dev":true,"port":8799,"cache":"%s/cache","db":"%s/state.sqlite","swipe":"%s/swipe","upstreams":[{"name":"graphene","url":"https://graphene.tail87dc61.ts.net:8443"}]}' "{{scratch}}" "{{scratch}}" "{{scratch}}" > {{scratch}}/config.json
     uv run acv.py serve --config {{scratch}}/config.json
 
 # Graphene: config, inotify-triggered indexer (+ hourly backstop), Tailscale Serve of the ID-named mirror on :8443
 graphene:
     mkdir -p ~/.config/ai-chat-viewer ~/.config/systemd/user
-    cp deploy/config.graphene.json ~/.config/ai-chat-viewer/config.json
+    test -f ~/.config/ai-chat-viewer/config.json || cp deploy/config.graphene.json ~/.config/ai-chat-viewer/config.json
     ln -sf "$PWD/deploy/ai-chat-viewer-index.service" "$PWD/deploy/ai-chat-viewer-index.timer" "$PWD/deploy/ai-chat-viewer-index.path" ~/.config/systemd/user/
     systemctl --user daemon-reload
     systemctl --user start ai-chat-viewer-index.service
@@ -36,11 +36,21 @@ graphene:
     tailscale serve status | grep -q "ai-chat-viewer/www" || sudo tailscale serve --bg --https=8443 "$HOME/.local/share/ai-chat-viewer/www"
     tailscale serve status
 
-# Plutonium: stage the working files, then install/restart from the separate live copy
-plutonium:
-    ssh plutonium "powershell -NoProfile -Command \"Remove-Item -Recurse -Force C:\code\ai-chat-viewer.new -ErrorAction SilentlyContinue; New-Item -ItemType Directory C:\code\ai-chat-viewer.new | Out-Null\""
-    git ls-files -co --exclude-standard -z | tar --null -czf - -T - | ssh plutonium "C:\Windows\System32\tar.exe -xzf - -C C:\code\ai-chat-viewer.new"
-    ssh plutonium "powershell -NoProfile -ExecutionPolicy Bypass -File C:\code\ai-chat-viewer.new\deploy\plutonium.ps1"
+# Upload an isolated release and run Windows staging checks without changing production.
+stage:
+    ssh plutonium 'powershell -NoProfile -Command "if (Test-Path C:/code/personal-apps.new) { Move-Item C:/code/personal-apps.new (Join-Path C:/code (\"personal-apps.stage-\" + [guid]::NewGuid().ToString(\"N\"))) }; New-Item -ItemType Directory C:/code/personal-apps.new | Out-Null"'
+    git ls-files -co --exclude-standard -z | tar --null -czf - -T - | ssh plutonium "C:\Windows\System32\tar.exe -xzf - -C C:\code\personal-apps.new"
+    ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.new/deploy/plutonium.ps1 -Mode Stage'
+
+# Install a staged release, backing up the live task, settings and SQLite DB.
+plutonium: stage
+    ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.new/deploy/plutonium.ps1 -Mode Install'
+
+# One-time launcher and Tailrun route migration. Run after verifying the new app.
+routes:
+    ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.live/deploy/plutonium.ps1 -Mode Tailrun'
+    curl --fail --silent --show-error --max-time 20 -o /dev/null https://plutonium.tail87dc61.ts.net:10000/tailrun/run
+    ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.live/deploy/plutonium.ps1 -Mode Routes'
 
 # Smoke test the canonical URL from this machine (must be on the tailnet)
 smoke:
