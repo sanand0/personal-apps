@@ -39,8 +39,7 @@ async function updateEvents() {
   for (let page = 0; page < 80; page++) {
     const state = await db();
     const outgoing = state.pending.filter((event) => !event.acked).slice(0, 25);
-    const head = state.head ?? (state.cursor ? 'unknown' : '');
-    const url = `${api}events?since=${state.cursor}&head=${encodeURIComponent(head)}`;
+    const url = `${api}events?since=${state.cursor}&head=${encodeURIComponent(state.head ?? '')}`;
     const response = await request(url, outgoing.length ? {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ events: outgoing }),

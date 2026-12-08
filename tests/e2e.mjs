@@ -524,12 +524,12 @@ try {
 
   if (run('security')) {
     const r = await A.eval(`(async () => ({
-      noJson: (await fetch('/api/state', { method: 'POST', body: '{}', headers: { 'Content-Type': 'text/plain' } })).status,
-      badField: (await fetch('/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device: 'test-device', changes: [{ c: 'x'.repeat(10), f: 'evil', v: 1, t: 1 }] }) })).status,
-      traversal: (await fetch('/api/c/..%2f..%2fetc')).status,
+      noJson: (await fetch('/chats/api/state', { method: 'POST', body: '{}', headers: { 'Content-Type': 'text/plain' } })).status,
+      badField: (await fetch('/chats/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device: 'test-device', changes: [{ c: 'x'.repeat(10), f: 'evil', v: 1, t: 1 }] }) })).status,
+      traversal: (await fetch('/chats/api/c/..%2f..%2fetc')).status,
       notApp: (await fetch('/acv.py')).status,
-      mdType: (await fetch('/api/c/' + acv.S.entries[0].id)).headers.get('content-type'),
-      mdCsp: (await fetch('/api/c/' + acv.S.entries[0].id)).headers.get('content-security-policy'),
+      mdType: (await fetch('/chats/api/c/' + acv.S.entries[0].id)).headers.get('content-type'),
+      mdCsp: (await fetch('/chats/api/c/' + acv.S.entries[0].id)).headers.get('content-security-policy'),
     }))()`);
     check('write API rejects non-JSON', r.noJson === 415, String(r.noJson));
     check('write API rejects unknown fields', r.badField === 400, String(r.badField));
@@ -540,7 +540,7 @@ try {
     try {
       await Promise.race([C.send('Page.navigate', { url: 'https://example.com/' }), sleep(8000)]);
       await sleep(1500);
-      const x = await C.eval(`fetch('${BASE}/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"device":"evil-device","changes":[]}', signal: AbortSignal.timeout(5000) }).then(r => r.status, e => 'blocked: ' + e.message)`);
+      const x = await C.eval(`fetch('${BASE}/chats/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"device":"evil-device","changes":[]}', signal: AbortSignal.timeout(5000) }).then(r => r.status, e => 'blocked: ' + e.message)`);
       check('cross-origin write blocked', String(x).startsWith('blocked') || x === 403, String(x));
     } finally { await C.close(); }
   }
@@ -551,8 +551,8 @@ try {
     const { renameSync, existsSync } = await import('node:fs');
     const www = process.env.ACV_MIRROR;
     const sh = (cmd) => execSync(cmd, { stdio: 'pipe' }).toString();
-    const health = async () => Object.fromEntries((await A.eval(`fetch('/api/health').then(r => r.json())`)).hosts.map((h) => [h.name, h.ok]));
-    const get = (id) => A.eval(`(async () => { const t = performance.now(); const r = await fetch('/api/c/${id}', { cache: 'no-store' });
+    const health = async () => Object.fromEntries((await A.eval(`fetch('/chats/api/health').then(r => r.json())`)).hosts.map((h) => [h.name, h.ok]));
+    const get = (id) => A.eval(`(async () => { const t = performance.now(); const r = await fetch('/chats/api/c/${id}', { cache: 'no-store' });
       await r.text(); return { status: r.status, host: r.headers.get('X-Chat-Host'), stale: r.headers.get('X-Chat-Stale'), ms: Math.round(performance.now() - t) }; })()`);
     sh('systemctl --user stop ai-chat-viewer-index.timer'); // keep the indexer from restoring the mirror mid-test
     try {
@@ -578,7 +578,7 @@ try {
       // Never replace a newer cached copy with Plutonium's older replica.
       const res = [];
       for (const id of cands) res.push(await A.eval(`(async () => { const before = acv.S.views.get('${id}')?.model.mtime ?? (await (await import('/chats/db.js')).get('convs', '${id}'))?.mtime;
-        const r = await fetch('/api/c/${id}', { cache: 'no-store' }); await r.text();
+        const r = await fetch('/chats/api/c/${id}', { cache: 'no-store' }); await r.text();
         const stale = r.headers.get('X-Chat-Stale') === '1';
         location.hash = '#/c/${id}'; await new Promise(r => setTimeout(r, 300));
         await acv.checkForUpdate('${id}', true);

@@ -1,21 +1,13 @@
-/* AI Chat Viewer: a reading room for agent conversations.
+/* Chats: a reading room for agent conversations.
    Typography and paper tones borrow from Kindle / Readwise Reader (serif measure, warm paper, highlighter);
    navigation borrows from VS Code (recent list, quick open, monospace metadata labels). */
 
-@font-face { font-family: "Literata"; src: url(fonts/literata-latin-wght-normal.woff2) format("woff2"); font-weight: 200 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-@font-face { font-family: "Literata"; src: url(fonts/literata-latin-ext-wght-normal.woff2) format("woff2"); font-weight: 200 900; font-display: swap; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
-@font-face { font-family: "Literata"; src: url(fonts/literata-latin-wght-italic.woff2) format("woff2"); font-weight: 200 900; font-style: italic; font-display: swap; }
-@font-face { font-family: "IBM Plex Sans"; src: url(fonts/ibm-plex-sans-latin-wght-normal.woff2) format("woff2"); font-weight: 100 700; font-stretch: 85% 100%; font-display: swap; }
-@font-face { font-family: "JetBrains Mono"; src: url(fonts/jetbrains-mono-latin-wght-normal.woff2) format("woff2"); font-weight: 100 800; font-display: swap; }
-
+/* Palette, fonts and themes: /shared/theme.css. Below: Chats' own sizes and source colours. */
 :root {
   --font-size: 18px;
   --leading: 1.62;
   --measure: 68ch;
   --clamp: 5;
-  --serif: "Literata", "Iowan Old Style", Georgia, serif;
-  --sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
-  --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, monospace;
   --bar-h: 54px;
   --dock-h: 56px;
   --lib-w: 360px;
@@ -23,29 +15,7 @@
   --claude: light-dark(#9a4322, #e58a62);
   --gemini: light-dark(#3367d6, #7aa5ff);
   --radius: 10px;
-  color-scheme: light dark;
 }
-:root[data-theme="paper"] { color-scheme: light; }
-:root[data-theme="sepia"] { color-scheme: light; }
-:root[data-theme="dark"], :root[data-theme="black"] { color-scheme: dark; }
-:root {
-  --bg: light-dark(#f4efe4, #16181b);
-  --surface: light-dark(#fbf8f2, #1e2125);
-  --sunk: light-dark(#ebe4d5, #111315);
-  --ink: light-dark(#29251f, #ddd7cb);
-  --muted: light-dark(#6b6457, #9c9588);
-  --rule: light-dark(#dcd3c1, #30343a);
-  --accent: light-dark(#9a4322, #f0a06f);
-  --user-bg: light-dark(#ece5d6, #22262b);
-  --code-bg: light-dark(#ebe5d8, #101214);
-  --mark: light-dark(#f7d74a99, #c9a22766);
-  --new: light-dark(#2f6fde, #79a8ff);
-}
-:root[data-theme="sepia"] {
-  --bg: #eadcc1; --surface: #f1e6d1; --sunk: #dfcfb0; --ink: #3a2e20; --muted: #6d5a41; --rule: #d3bf9b;
-  --user-bg: #e1d0b0; --code-bg: #e2d4b8;
-}
-:root[data-theme="black"] { --bg: #000; --surface: #0c0c0c; --sunk: #000; --user-bg: #141414; --code-bg: #0e0e0e; --rule: #262626; }
 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: calc(var(--bar-h) + 8px); }
@@ -235,7 +205,7 @@ body.chrome-hidden #bar { transform: translateY(-100%); }
 #recent-dialog > .text-btn { display: block; text-align: center; text-decoration: none; padding-bottom: 1rem; }
 .nav-row { display: flex; align-items: center; justify-content: space-between; padding: 0 0.25rem; height: 52px; }
 .nav-row .icon-btn { min-width: 52px; min-height: 48px; }
-#position { flex: 1; border: 0; background: none; font: 0.72rem var(--mono); color: var(--muted); min-height: 48px; }
+#position { flex: 1; min-width: 0; border: 0; background: none; font: 0.72rem var(--mono); color: var(--muted); min-height: 48px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 #views { padding: 0 0 calc(var(--dock-h) + 40vh); }
 .empty { max-width: 32rem; margin: 20vh auto; padding: 1rem; text-align: center; color: var(--muted); font-size: 0.95rem; }
@@ -443,6 +413,8 @@ dialog h2 { flex: 1; margin: 0; font: 700 0.8rem var(--mono); letter-spacing: 0.
 @media (max-width: 420px) {
   :root { --font-size: 17px; }
   .seg button { padding: 0.35rem 0.4rem; font-size: 0.62rem; }
+  .nav-row .icon-btn { min-width: 46px; }
+  #position { font-size: 0.66rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { transition: none !important; animation: none !important; }

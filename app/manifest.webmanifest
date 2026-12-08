@@ -1,5 +1,5 @@
 {
-  "name": "AI Chat Viewer",
+  "name": "Chats",
   "short_name": "Chats",
   "description": "Read and listen to ChatGPT and Claude conversations, offline.",
   "id": "/chats/",

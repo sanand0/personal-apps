@@ -1,22 +1,18 @@
-# Run with -Mode Stage before Install. Install only changes the existing Chats task.
-# Apply Tailrun and Routes after verifying Chats at its existing tailnet URL.
-param([ValidateSet('Stage','Install','Tailrun','Routes','Rollback')][string]$Mode = 'Stage', [string]$Backup)
+# Run with -Mode Stage before Install. Install replaces the live release and restarts the AIChatViewer task.
+param([ValidateSet('Stage','Install','Rollback')][string]$Mode = 'Stage', [string]$Backup)
 $ErrorActionPreference = 'Stop'
 $code = 'C:\code'
 $staged = Join-Path $code 'personal-apps.new'
 $live = Join-Path $code 'personal-apps.live'
 $backups = Join-Path $code 'personal-apps.backups'
-$oldLive = Join-Path $code 'ai-chat-viewer.live'
 $task = 'AIChatViewer'
 $config = "$env:USERPROFILE\.config\ai-chat-viewer\config.json"
-$homeIndex = "$env:USERPROFILE\.config\personal-apps\home\index.html"
 $uv = "$env:USERPROFILE\.local\bin\uv.exe"
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $hostName = 'plutonium.tail87dc61.ts.net'
 $appHost = "${hostName}:8443"
 $login = 'root.node@gmail.com'
 $port = 8768
-$legacyProxy = 'http://127.0.0.1:8767'
 $appProxy = "http://127.0.0.1:$port"
 
 function Release-Fingerprint {
@@ -44,8 +40,10 @@ function Write-Config($path, $settings) {
   if (Test-Path $path) { [IO.File]::Replace($temp, $path, "$path.previous") } else { Move-Item $temp $path }
 }
 
-function Probe($port, $hostHeader, $route, $status) {
-  $actual = & curl.exe -sS --max-time 3 -o NUL -w '%{http_code}' `
+function Probe($port, $hostHeader, $route, $status, [switch]$Quiet) {
+  # Quiet: Wait-App polls until the server is up, so refused connections are expected there.
+  $show = if ($Quiet) { '-s' } else { '-sS' }
+  $actual = & curl.exe $show --max-time 3 -o NUL -w '%{http_code}' `
     -H "Host: $hostHeader" -H "Tailscale-User-Login: $login" "http://127.0.0.1:$port$route"
   if ($LASTEXITCODE -ne 0 -or $actual -ne "$status") {
     throw "Expected $status for $hostHeader$route, got $actual"
@@ -54,7 +52,7 @@ function Probe($port, $hostHeader, $route, $status) {
 
 function Wait-App($port) {
   for ($i = 0; $i -lt 35; $i++) {
-    try { Probe $port $appHost '/chats/' 200; return } catch { Start-Sleep -Seconds 1 }
+    try { Probe $port $appHost '/chats/' 200 -Quiet; return } catch { Start-Sleep -Seconds 1 }
   }
   throw "Personal Apps never served Chats on port $port"
 }
@@ -68,8 +66,7 @@ function Stop-App {
   }
   foreach ($socket in $listener) {
     $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($socket.OwningProcess)"
-    if ($owner.CommandLine -notlike "*$live*acv.py*serve*" -and
-        $owner.CommandLine -notlike "*$oldLive*acv.py*serve*") {
+    if ($owner.CommandLine -notlike "*$live*acv.py*serve*") {
       throw 'Unexpected process on port 8768. Refusing to stop it.'
     }
     Stop-Process -Id $socket.OwningProcess
@@ -125,7 +122,7 @@ if ($Mode -eq 'Stage') {
     -PassThru -RedirectStandardError "$tmp\stderr.log" -RedirectStandardOutput "$tmp\stdout.log"
   try {
     Wait-App $stagePort
-    Probe $stagePort $appHost '/api/state' 200
+    Probe $stagePort $appHost '/api/state' 404
     Probe $stagePort $appHost '/chats/api/state' 200
     Probe $stagePort $appHost '/swipe/api/deck' 200
     Probe $stagePort $appHost '/swipe/sw.js' 200
@@ -145,7 +142,7 @@ if ($Mode -eq 'Stage') {
 if ($Mode -eq 'Install') {
   if (-not (Test-Path "$staged\.stage-ok") -or
       (Get-Content "$staged\.stage-ok" -Raw) -ne (Release-Fingerprint)) { throw 'Stage checks required' }
-  if (-not ((Test-Path $live) -or (Test-Path $oldLive))) { throw 'Cannot locate the existing live Chats deployment' }
+  if (-not (Test-Path $live)) { throw 'Cannot locate the live deployment' }
   $settings = Load-Config
   $db = $settings.db -replace '^~', $env:USERPROFILE
   $backupDir = Join-Path $backups (Get-Date -Format 'yyyyMMdd-HHmmss-fff')
@@ -154,15 +151,12 @@ if ($Mode -eq 'Install') {
   Export-ScheduledTask -TaskName $task | Set-Content "$backupDir\AIChatViewer.xml" -Encoding Unicode
   Export-ScheduledTask -TaskName Tailrun | Set-Content "$backupDir\Tailrun.xml" -Encoding Unicode
   Run-Tailscale serve status --json | Set-Content "$backupDir\serve-status.json" -Encoding UTF8
-  Run-Tailscale serve get-config --all "$backupDir\serve-services.json"
+  # get-config ignores its file argument and prints the config, so capture stdout.
+  Run-Tailscale serve get-config --all | Set-Content "$backupDir\serve-services.json" -Encoding UTF8
   & $uv run --script "$staged\deploy\backup_state.py" $db "$backupDir\state.sqlite"
   if ($LASTEXITCODE -ne 0) { throw 'SQLite backup failed' }
-  New-Item -ItemType Directory (Split-Path -Parent $homeIndex) -Force | Out-Null
-  if (Test-Path $homeIndex) { Copy-Item $homeIndex "$backupDir\home-index.html" }
-  if (-not (Test-Path $homeIndex)) { Copy-Item "$staged\home\index.html" $homeIndex }
   foreach ($key in @{
-    home_index=$homeIndex; home_origin="https://$hostName"; tailrun_origin="https://${hostName}:10000";
-    swipe='~/Dropbox/Apps/swipe'
+    home_origin="https://$hostName"; tailrun_origin="https://${hostName}:10000"; swipe='~/Dropbox/Apps/swipe'
   }.GetEnumerator()) {
     if (-not $settings.PSObject.Properties[$key.Key]) {
       Add-Member -InputObject $settings -MemberType NoteProperty -Name $key.Key -Value $key.Value
@@ -180,36 +174,12 @@ if ($Mode -eq 'Install') {
     Wait-App $port
     Probe $port $appHost '/swipe/api/deck' 200
     Probe $port $hostName '/' 200
-    Write-Host 'Application installed. Verify the existing 8443 origin before cutting over routes.'
+    Write-Host 'Application installed.'
   } catch {
     Write-Warning "Install failed. Restoring the prior task and code from $backupDir."
     Restore-App $backupDir
     throw
   }
-  exit
-}
-
-if ($Mode -in ('Tailrun','Routes')) {
-  Probe $port $appHost '/chats/' 200
-  Probe $port $hostName '/' 200
-  $status = Serve-Status
-  if ($status.AllowFunnel) { throw 'Unexpected Funnel configuration: review before routing' }
-  $handlers = $status.Web."${hostName}:443".Handlers
-  if (-not $handlers.'/~/'.Path) { throw 'Direct home mount missing' }
-  if ($handlers.'/' -and $handlers.'/'.Proxy -ne $appProxy) { throw 'Unrelated port 443 root handler' }
-  if ($handlers.'/tailrun' -and $handlers.'/tailrun'.Proxy -ne $legacyProxy) { throw 'Unrelated Tailrun mount' }
-  $isolated = $status.Web."${hostName}:10000".Handlers
-  if ($status.TCP.'10000' -and $isolated.'/tailrun'.Proxy -ne $legacyProxy) { throw 'Port 10000 already configured' }
-  if ($Mode -eq 'Tailrun') {
-    Run-Tailscale serve --bg --https=10000 --set-path=/tailrun $legacyProxy
-    exit
-  }
-  if ($isolated.'/tailrun'.Proxy -ne $legacyProxy) { throw 'Stage and check Tailrun on port 10000 first' }
-  Run-Tailscale serve --bg --https=443 $appProxy
-  if ($handlers.'/tailrun') { Run-Tailscale serve --bg --https=443 --set-path=/tailrun off }
-  $after = Serve-Status
-  if ($after.Web."${hostName}:443".Handlers.'/~/'.Path -ne $handlers.'/~/'.Path) { throw 'Unexpected change to direct file mount' }
-  $after | ConvertTo-Json -Depth 12
   exit
 }
 

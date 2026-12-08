@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""AI Chat Viewer backend. Standard library only; runs on Linux and Windows.
+"""Personal Apps backend (launcher, Chats, Swipe). Standard library only; runs on Linux and Windows.
 
 Subcommands:
   index   Build index.json + an ID-named hardlink mirror of conversation Markdown (Graphene, via a timer).
@@ -36,6 +36,7 @@ from swipe_store import IMAGE_TYPES, JournalError, SwipeStore
 
 BASE = Path(__file__).resolve().parent
 APP = BASE / 'app'
+SHARED = BASE / 'shared'
 INDEX_VERSION = 1
 PARSER_VERSION = 2  # bump when entry_for() output changes: invalidates index caches
 FIELDS = {'pos', 'read', 'expand', 'details', 'highlights', 'opened', 'mode', 'star'}
@@ -68,11 +69,10 @@ def load_config(path: str | None = None) -> dict:
     cfg.setdefault('origin', '')
     cfg.setdefault('home_origin', '')
     cfg.setdefault('tailrun_origin', '')
-    cfg.setdefault('home_index', str(BASE / 'home' / 'index.html'))
     cfg.setdefault('swipe', '~/Dropbox/Apps/swipe')
     cfg.setdefault('upstreams', [])
     cfg.setdefault('dev', False)
-    for key in ('docs', 'www', 'cache', 'db', 'home_index', 'swipe'):
+    for key in ('docs', 'www', 'cache', 'db', 'swipe'):
         cfg[key] = Path(cfg[key]).expanduser()
     return cfg
 
@@ -400,16 +400,17 @@ class Service:
     def load_app(self):
         """Read app files once (a deploy restarts the service; dev mode reloads per request). The service
         worker is stamped with a content hash so every deploy installs a fresh offline shell."""
-        def assets(directory, extra=b''):
-            files = {p.relative_to(directory).as_posix(): p.read_bytes()
-                     for p in sorted(directory.rglob('*')) if p.is_file()}
-            version = hashlib.sha256(extra + b''.join(k.encode() + v for k, v in files.items())).hexdigest()[:12]
-            files['sw.js'] = files['sw.js'].replace(b'__VERSION__', version.encode())
-            return files, version
+        def read(directory):
+            return {p.relative_to(directory).as_posix(): p.read_bytes() for p in sorted(directory.rglob('*')) if p.is_file()}
 
-        self.app_files, self.app_version = assets(APP)
-        self.shared_files = {'idb.js': (BASE / 'shared' / 'idb.js').read_bytes()}
-        self.swipe_files, _ = assets(BASE / 'swipe', self.shared_files['idb.js'] + self.app_files['vendor/marked.esm.js'])
+        def stamped(files):
+            # Each app's offline shell also caches shared/, so shared changes reinstall every app's shell.
+            version = hashlib.sha256(b''.join(k.encode() + v for k, v in (files | shared).items())).hexdigest()[:12]
+            return files | {'sw.js': files['sw.js'].replace(b'__VERSION__', version.encode())}
+
+        self.shared_files = shared = read(SHARED)
+        self.app_files = stamped(read(APP))
+        self.swipe_files = stamped(read(BASE / 'swipe'))
 
     def refresh_local(self) -> bool:
         entries = {e['id']: e for e in self.indexer.scan()}
@@ -514,7 +515,11 @@ def make_handler(svc: Service):
     allowed_hosts = {urlsplit(url).netloc for url in (origin, cfg['home_origin']) if url}
     local_hosts = {f'{host}:{cfg["port"]}' for host in ('127.0.0.1', 'localhost', '[::1]')}
     app_paths = {'chats': origin, 'swipe': origin, 'tailrun': cfg['tailrun_origin']}
-    home_files = {'/': 'index.html', '/home.css': 'style.css', '/home.js': 'app.js', '/icons.svg': 'icons.svg'}
+    # Launcher files on the port-443 origin: its own, plus the shared palette and fonts (nothing else from shared/).
+    home_files = {'/': BASE / 'home' / 'index.html', '/home.css': BASE / 'home' / 'style.css',
+                  '/home.js': BASE / 'home' / 'app.js', '/icons.svg': BASE / 'home' / 'icons.svg',
+                  '/shared/theme.css': SHARED / 'theme.css', '/shared/theme.js': SHARED / 'theme.js',
+                  **{f'/shared/fonts/{p.name}': p for p in (SHARED / 'fonts').glob('*.woff2')}}
     app_csp = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
                "connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; "
                "frame-ancestors 'none'; object-src 'none'")
@@ -582,33 +587,28 @@ def make_handler(svc: Service):
             path, query = url.path, parse_qs(url.query)
             if self.headers.get('Host') == home_host:
                 return self.home(url)
-            path = self.chat_api(path)
-            if path.startswith(('/api/', '/swipe/api/')):
+            if path.startswith(('/chats/api/', '/swipe/api/')):
                 fetch_site = self.headers.get('Sec-Fetch-Site', 'none')
                 if (fetch_site not in ('same-origin', 'none') or
                         (self.headers.get('Origin') and not self.same_origin())):
                     return self.deny(403, 'cross-origin')
             if path.startswith('/swipe/api/'):
                 return self.swipe_api(path, query)
-            if path in ('/api/index', '/api/health'):
+            if path in ('/chats/api/index', '/chats/api/health'):
                 svc.refresh()
-            if path == '/api/index':
+            if path == '/chats/api/index':
                 return self.index(query)
-            if path.startswith('/api/c/'):
-                return self.conversation(path[len('/api/c/'):])
-            if path == '/api/state':
+            if path.startswith('/chats/api/c/'):
+                return self.conversation(path.removeprefix('/chats/api/c/'))
+            if path == '/chats/api/state':
                 try:
                     since = int(query.get('since', ['0'])[0])
                 except ValueError:
                     return self.deny(400, 'bad since')
                 return self.json(svc.store.since(since))
-            if path == '/api/health':
+            if path == '/chats/api/health':
                 return self.json({'hosts': svc.hosts(), 'entries': len(svc.merged)})
             return self.static(path)
-
-        @staticmethod
-        def chat_api(path):
-            return path.removeprefix('/chats') if path.startswith('/chats/api/') else path
 
         def redirect(self, target, url, code=302):
             if url.query:
@@ -623,37 +623,25 @@ def make_handler(svc: Service):
             if app_paths.get(group):
                 target = path if path != f'/{group}' else path + '/'
                 return self.redirect(app_paths[group] + target, url)
-            name = home_files.get(path)
-            if name:
-                try:
-                    body = (cfg['home_index'] if path == '/' else BASE / 'home' / name).read_bytes()
-                except OSError:
-                    return self.deny(404, 'not found')
-                return self.asset(name, body)
+            if file := home_files.get(path):
+                return self.asset(file.name, file.read_bytes())  # read per request: edits apply without a restart
             return self.deny(404, 'not found')
 
-        def asset(self, name, body, root_worker=False):
+        def asset(self, name, body):
             ext = Path(name).suffix.lower()
             headers = {'Content-Security-Policy': app_csp, 'X-Frame-Options': 'DENY', 'Cache-Control': 'no-cache'}
-            if root_worker:
-                headers['Service-Worker-Allowed'] = '/'
             self.send(200, body, types.get(ext, 'application/octet-stream'), headers,
                       compressible=ext not in ('.woff2', *IMAGE_TYPES))
 
         def static(self, path: str):
             url = urlsplit(self.path)
             if path in ('/', ''):
-                return self.redirect('/chats/', url)
-            if path == '/app/sw.js':
-                return self.asset('legacy-sw.js', svc.app_files['legacy-sw.js'])
-            if path == '/app' or path.startswith('/app/'):
-                return self.redirect('/chats/' + path.removeprefix('/app').lstrip('/'), url, 301)
+                # The launcher, when configured; dev servers have none, so they open Chats.
+                return self.redirect(cfg['home_origin'].rstrip('/') + '/' if cfg['home_origin'] else '/chats/', url)
             if path in ('/chats', '/swipe'):
                 return self.redirect(path + '/', url)
             if cfg['dev']:
                 svc.load_app()
-            if path == '/sw.js':  # Existing root registrations need a compatible upgrade path.
-                return self.asset('sw.js', svc.app_files['sw.js'], root_worker=True)
             _, group, rel = path.split('/', 2) if path.count('/') >= 2 else ('', '', '')
             files = {'chats': svc.app_files, 'swipe': svc.swipe_files, 'shared': svc.shared_files}.get(group, {})
             rel = rel or 'index.html'
@@ -728,8 +716,8 @@ def make_handler(svc: Service):
             if not self.authorized():
                 return self.deny(403, 'forbidden')
             url = urlsplit(self.path)
-            path = self.chat_api(url.path)
-            if self.headers.get('Host') == home_host or path not in ('/api/state', '/swipe/api/events'):
+            path = url.path
+            if self.headers.get('Host') == home_host or path not in ('/chats/api/state', '/swipe/api/events'):
                 return self.deny(404, 'not found')
             if not self.same_origin():
                 return self.deny(403, 'cross-origin')

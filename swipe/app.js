@@ -6,35 +6,31 @@ const $ = (id) => document.getElementById(id);
 const content = $('content');
 const motion = () => !matchMedia('(prefers-reduced-motion: reduce)').matches;
 const inflight = [];
-let state, view, position, cards = [], currentKey, pendingCard;
+// anchorKey: the card you last acted on or opened, which stays in view even when the filter no longer matches it.
+let state, view, position, cards = [], currentKey, anchorKey, pendingCard;
 let saving = Promise.resolve(), syncing = false, syncError, timer, backoff = 3000, toastTimer, suppressClicks = 0;
 const registration = navigator.serviceWorker?.register('/swipe/sw.js', { type: 'module' }).catch(() => null);
-if (location.protocol === 'https:' && location.port === '8443') $('home-link').href = `https://${location.hostname}/`;
+// The launcher is on the same host's default HTTPS port (the apps run on :8443).
+if (location.protocol === 'https:') $('home-link').href = `https://${location.hostname}/`;
 
-// "only" stops browsers' forced dark mode from re-darkening an explicit choice.
-function applyTheme(theme) {
-  const root = document.documentElement;
-  if (theme) root.dataset.theme = theme;
-  document.querySelector('meta[name=color-scheme]').content = theme ? `only ${theme}` : 'light dark';
-  const dark = theme ? theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-  document.querySelector('meta[name=theme-color]').content = dark ? '#171b1a' : '#f4f0e7';
-}
-applyTheme(localStorage.getItem('swipe-theme'));
+// One theme setting for Chats and Swipe (/shared/theme.js). The button cycles Auto → Paper → Sepia → Dark → Black.
+const showTheme = (theme) => { $('theme').title = $('theme').ariaLabel = `Theme: ${window.theme.names[theme]} (change)`; };
+showTheme(window.theme.get());
 $('theme').onclick = () => {
-  const current = document.documentElement.dataset.theme ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-  const theme = current === 'dark' ? 'light' : 'dark';
-  localStorage.setItem('swipe-theme', theme);
-  applyTheme(theme);
+  const theme = window.theme.next();
+  showTheme(theme);
+  toast(`Theme: ${window.theme.names[theme]}`);
 };
 
 function preferences() {
   const hash = new URLSearchParams(location.hash.slice(1));
-  const filter = hash.get('filter') ?? (hash.has('pending') ? 'pending' : 'all');
+  const filter = hash.get('filter') ?? 'all';
   return { page: hash.get('view') === 'history' ? 'history' : 'queue', category: hash.get('category') ?? '',
     filter: filter in FILTERS ? filter : 'all' };
 }
 
 function navigate(changes) {
+  if ('filter' in changes || 'category' in changes) anchorKey = undefined;
   const { page, category, filter } = { ...preferences(), ...changes };
   const hash = new URLSearchParams();
   if (page === 'history') hash.set('view', page);
@@ -62,7 +58,8 @@ function toast(message, undoable = false) {
 
 const clock = (at) => new Date(at).toLocaleString([], Date.now() - at < 864e5
   ? { hour: 'numeric', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-const answer = (event) => event.op === 'vote' ? event.answer : 'Undecided';
+const answer = (event) => ({ vote: event.answer, skip: 'Skipped' })[event.op] ?? 'Undecided';
+const toggleSkip = (card, entry) => act(card, entry?.skipped ? 'undecide' : 'skip');
 
 function sourceLabel(href) {
   try {
@@ -76,31 +73,30 @@ function sourceLabel(href) {
 }
 
 // One node per decision, built once and updated in place: a sync never replaces what you are tapping.
-function decision(card, compact = false) {
-  const node = element('article', undefined, compact ? 'entry' : 'card');
+function decision(card) {
+  const node = element('article', undefined, 'card');
   node.dataset.key = cardKey(card);
   node.dataset.rev = card.rev;
   const meta = element('div', undefined, 'meta');
   const where = element('span');
   const flag = button('', () => act(card, node.entry?.flagged ? 'unflag' : 'flag'), 'flag');
-  meta.append(element('span', card.category ?? '', 'category'), where, flag);
+  const skip = button('', () => toggleSkip(card, node.entry), 'flag skip');
+  meta.append(element('span', card.category ?? '', 'category'), where, skip, flag);
   node.append(meta, element('h2', card.question));
-  if (!compact) {
-    if (card.context) {
-      const context = element('div', undefined, 'context');
-      context.append(markdown(card.context));
-      node.append(context);
-    }
-    for (const name of card.media ?? []) {
-      const image = element('img');
-      Object.assign(image, { src: mediaUrl(card, name), alt: name, loading: 'lazy' });
-      node.append(image);
-    }
-    if (card.sources?.length) {
-      const sources = element('p', undefined, 'sources');
-      for (const source of card.sources) sources.append(reference(sourceLabel(source), source));
-      node.append(sources);
-    }
+  if (card.context) {
+    const context = element('div', undefined, 'context');
+    context.append(markdown(card.context));
+    node.append(context);
+  }
+  for (const name of card.media ?? []) {
+    const image = element('img');
+    Object.assign(image, { src: mediaUrl(card, name), alt: name, loading: 'lazy' });
+    node.append(image);
+  }
+  if (card.sources?.length) {
+    const sources = element('p', undefined, 'sources');
+    for (const source of card.sources) sources.append(reference(sourceLabel(source), source));
+    node.append(sources);
   }
   const choose = (option) => act(card, 'vote', { option });
   const options = { a: button(card.a, () => choose('a'), 'option'), equal: button('= Equal', () => choose('equal'), 'equal'),
@@ -114,6 +110,15 @@ function decision(card, compact = false) {
   const note = element('textarea');
   Object.assign(note, { rows: 1, maxLength: 12000, placeholder: 'Add a comment…' });
   note.setAttribute('aria-label', 'Comment');
+  // Saving a comment is confirmed inside the box, not with a toast over the card.
+  const saved = element('output', '', 'saved');
+  const field = element('div', undefined, 'note');
+  field.append(note, saved);
+  node.saved = () => {
+    saved.textContent = 'Saved';
+    clearTimeout(saved.timer);
+    saved.timer = setTimeout(() => { saved.textContent = ''; }, 2000);
+  };
   let pause;
   const save = () => {
     clearTimeout(pause);
@@ -127,9 +132,9 @@ function decision(card, compact = false) {
   note.onblur = save;
   note.onkeydown = (event) => { if (event.key === 'Escape') note.blur(); };
   node.flush = save;
-  node.append(choices, below, note);
+  node.append(choices, below, field);
   let reveal;
-  if (!compact && card.reveal) {
+  if (card.reveal) {
     reveal = element('section', undefined, 'reveal');
     reveal.append(element('h3', 'After your choice'), markdown(card.reveal));
     node.append(reveal);
@@ -140,15 +145,22 @@ function decision(card, compact = false) {
     for (const [option, control] of Object.entries(options)) control.setAttribute('aria-pressed', String(entry?.option === option));
     flag.setAttribute('aria-pressed', String(!!entry?.flagged));
     flag.textContent = entry?.flagged ? '⚑ Flagged' : '⚐ Flag';
-    clear.style.visibility = entry?.option ? 'visible' : 'hidden';
+    skip.setAttribute('aria-pressed', String(!!entry?.skipped));
+    skip.textContent = entry?.skipped ? '⤼ Skipped' : '⤼ Skip';
+    node.dataset.status = entry?.vote ? 'decided' : entry?.skipped ? 'skipped' : 'pending';
+    clear.hidden = !entry?.resolved;
     const trail = entry?.choices.length > 1 ? entry.choices.map(answer).join(' → ') : '';
-    when.textContent = [entry?.vote && `Decided ${clock(entry.vote.at)}`, trail && `Changes: ${trail}`].filter(Boolean).join(' · ');
+    const resolved = entry?.resolved && `${entry.vote ? 'Decided' : 'Skipped'} ${clock(entry.resolved.at)}`;
+    when.textContent = [resolved, trail && `Changes: ${trail}`].filter(Boolean).join(' · ');
+    below.hidden = !when.textContent && clear.hidden;
     if (document.activeElement !== note && !pause) note.value = entry?.comment ?? '';
     if (reveal) reveal.hidden = !entry?.option;
   };
-  if (!compact) attachSwipe(node);
+  attachSwipe(node);
   return node;
 }
+
+const threshold = (node) => Math.min(110, node.offsetWidth * 0.25);
 
 function attachSwipe(node) {
   let start, dragging = false;
@@ -167,8 +179,16 @@ function attachSwipe(node) {
       node.setPointerCapture(event.pointerId);
     }
     const possible = position[dx > 0 ? 'next' : 'previous'];
-    node.style.translate = `${possible ? dx : dx / 4}px`;
+    const shift = possible ? dx : dx / 4;
+    node.style.translate = `${shift}px`;
+    node.style.setProperty('--shift', `${shift}px`);
     node.style.opacity = String(1 - Math.min(Math.abs(dx) / node.offsetWidth, 0.5));
+    // Name the destination while dragging, so the direction is never a guess.
+    node.dataset.hint = !possible ? (dx > 0 ? 'Last card here' : 'First card here') : dx > 0 ? 'Next ›' : '‹ Previous';
+    const armed = !!possible && Math.abs(dx) > threshold(node);
+    node.classList.toggle('armed', armed);
+    $('next').classList.toggle('armed', armed && dx > 0);
+    $('previous').classList.toggle('armed', armed && dx < 0);
   });
   const end = (event) => {
     const began = start;
@@ -179,7 +199,9 @@ function attachSwipe(node) {
     const dx = event.clientX - began.x;
     const speed = Math.abs(dx) / Math.max(event.timeStamp - began.t, 1);
     const direction = dx > 0 ? 'next' : 'previous';
-    const far = Math.abs(dx) > Math.min(110, node.offsetWidth * 0.25) || (Math.abs(dx) > 40 && speed > 0.45);
+    const far = Math.abs(dx) > threshold(node) || (Math.abs(dx) > 40 && speed > 0.45);
+    delete node.dataset.hint;
+    for (const control of [node, $('next'), $('previous')]) control.classList.remove('armed');
     if (event.type === 'pointerup' && far && position[direction]) return move(direction);
     const from = node.style.translate;
     node.style.translate = node.style.opacity = '';
@@ -197,7 +219,7 @@ function move(direction) {
   const card = direction === 'pending' ? pendingCard : position[direction];
   if (!card) return toast(direction === 'pending' ? 'No pending decisions' : 'No more cards this way');
   flushComments();
-  currentKey = cardKey(card);
+  currentKey = anchorKey = cardKey(card); // shown even if the filter excludes it (Next pending under Flagged)
   render();
   if (content.getBoundingClientRect().top < 0) window.scrollTo({ top: content.offsetTop - 8 });
   const node = content.querySelector('.card');
@@ -206,15 +228,27 @@ function move(direction) {
     { translate: '0px', opacity: 1 }], { duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)' });
 }
 
-function renderCard(filter) {
+function emptyText(filter, category) {
+  if (!state.etag && !state.cards.length) return 'Opening your deck…';
+  const where = category ? ` in ${category}` : '';
+  return {
+    pending: `Nothing pending${where}: every decision is made or skipped.`,
+    recent: `Nothing decided or skipped${where} in the last hour.`,
+    flagged: `No flagged decisions${where}. Flag a card to come back to it.`,
+  }[filter] ?? `No decisions${where} in the deck yet.`;
+}
+
+function renderCard(filter, category) {
   const card = position.active;
   let node = content.querySelector('.card');
   if (!card) {
     if (node) flushComments();
-    const text = !state.etag && !state.cards.length ? 'Opening your deck…'
-      : { pending: 'No pending decisions here.', recent: 'Nothing decided in the last hour.', flagged: 'No flagged decisions.' }[filter]
-        ?? 'No decisions in this view.';
-    if (content.textContent !== text) content.replaceChildren(element('p', text, 'empty'));
+    const text = emptyText(filter, category);
+    if (content.firstChild?.textContent === text) return;
+    const empty = element('div', undefined, 'empty');
+    empty.append(element('p', text));
+    if (filter !== 'all' && state.cards.length) empty.append(button('Show all decisions', () => navigate({ filter: 'all' })));
+    content.replaceChildren(empty);
     return;
   }
   if (!node || node.dataset.key !== cardKey(card) || node.dataset.rev !== card.rev) {
@@ -225,26 +259,46 @@ function renderCard(filter) {
   node.update(view.byCard.get(cardKey(card)), `${position.index + 1} of ${cards.length}`);
 }
 
+// History is for scanning: one row per decision with your answer. Tap a row to open its card and change it.
+function historyRow(entry) {
+  const key = cardKey(entry.snapshot);
+  const current = cards.some((card) => cardKey(card) === key);
+  const row = element(current ? 'button' : 'div', undefined, 'row');
+  row.dataset.key = key;
+  row.dataset.status = entry.vote ? 'decided' : entry.skipped ? 'skipped' : 'pending';
+  if (current) {
+    row.type = 'button';
+    row.onclick = () => {
+      currentKey = anchorKey = key;
+      navigate({ page: 'queue' });
+      window.scrollTo({ top: 0 });
+    };
+  }
+  const trail = entry.choices.length > 1 ? entry.choices.map(answer).join(' → ') : '';
+  const replaced = !current && (state.cards.some((card) => card.id === entry.snapshot.id) ? 'Earlier version' : 'No longer in the deck');
+  row.append(element('span', entry.snapshot.question, 'question'),
+    element('span', entry.vote?.answer ?? (entry.skipped ? 'Skipped' : 'Undecided'), 'answer'),
+    element('span', [entry.flagged && '⚑', clock(entry.touched), entry.snapshot.category, trail, replaced].filter(Boolean).join(' · '), 'when'));
+  if (entry.flagged) row.dataset.flagged = '';
+  if (entry.comment) row.append(element('span', entry.comment, 'comment'));
+  const item = element('li');
+  item.append(row);
+  return item;
+}
+
 function renderHistory(category, filter, now) {
   const entries = [...view.byCard.values()].filter((entry) => (entry.choices.length || entry.comments.length || entry.flags.length)
     && (!category || entry.snapshot.category === category) && FILTERS[filter](entry, now))
     .sort((a, b) => b.touched - a.touched);
-  const existing = new Map([...content.querySelectorAll('.entry')].map((node) => [node.dataset.key, node]));
-  const nodes = entries.map((entry) => {
-    const key = cardKey(entry.snapshot);
-    const node = existing.get(key) ?? decision(entry.snapshot, true);
-    const present = state.cards.find((card) => card.id === entry.snapshot.id);
-    node.update(entry, present && cardKey(present) !== key ? 'Earlier version' : '');
-    return node;
-  });
   if (!entries.length) {
-    content.replaceChildren(element('p', 'Your decisions, comments and flags will appear here.', 'empty'));
+    content.replaceChildren(element('p', filter === 'all' ? 'Your decisions, comments and flags will appear here.' : emptyText(filter, category), 'empty'));
     return;
   }
-  // Keep the order while you edit, so an entry doesn't jump away from your finger.
-  const sameSet = nodes.length === existing.size && nodes.every((node) => existing.has(node.dataset.key));
-  const typing = content.contains(document.activeElement) && document.activeElement.matches('textarea');
-  if (!sameSet && !typing) content.replaceChildren(...nodes);
+  const focused = document.activeElement?.closest?.('.history .row')?.dataset.key;
+  const list = element('ol', undefined, 'history');
+  list.append(...entries.map(historyRow));
+  content.replaceChildren(list);
+  if (focused) content.querySelector(`.history .row[data-key="${CSS.escape(focused)}"]`)?.focus();
 }
 
 function syncStatus() {
@@ -286,7 +340,7 @@ function render() {
     const saved = cards.find((card) => card.id === localStorage.getItem('swipe-card'));
     if (saved) currentKey = cardKey(saved);
   }
-  position = browse(cards, (card) => FILTERS[filter](view.byCard.get(cardKey(card)), now), currentKey);
+  position = browse(cards, (card) => FILTERS[filter](view.byCard.get(cardKey(card)), now), currentKey, currentKey === anchorKey);
   if (page === 'queue' && position.active) {
     currentKey = cardKey(position.active);
     localStorage.setItem('swipe-card', position.active.id);
@@ -298,7 +352,7 @@ function render() {
   $('next-pending').disabled = !pendingCard;
   syncStatus();
   if (page === 'history') renderHistory(category, filter, now);
-  else renderCard(filter);
+  else renderCard(filter, category);
 }
 
 const withInflight = (value) => inflight.length
@@ -311,7 +365,7 @@ function refresh() {
   return saving;
 }
 
-const MESSAGES = { vote: 'Choice saved', comment: 'Comment saved', undo: 'Undone', undecide: 'Choice cleared',
+const MESSAGES = { vote: 'Choice saved', skip: 'Skipped', undo: 'Undone', undecide: 'Back to pending',
   flag: 'Flagged to revisit', unflag: 'Flag removed' };
 
 // Shown at once, written to IndexedDB in order, then synced. Nothing waits on the network.
@@ -320,9 +374,11 @@ function act(card, op, fields = {}) {
     op, snapshot: card, rev: card.rev, time: new Date().toISOString() };
   if (op === 'vote') event.answer = fields.option === 'equal' ? 'Equal' : card[fields.option];
   inflight.push(event);
+  anchorKey = cardKey(card);
   state = withInflight(state);
   render();
-  toast(MESSAGES[op], op !== 'undo');
+  if (op === 'comment') content.querySelector(`[data-key="${CSS.escape(cardKey(card))}"]`)?.saved?.();
+  else toast(MESSAGES[op], op !== 'undo');
   globalThis.navigator.vibrate?.(10);
   saving = saving.then(async () => {
     try {
@@ -393,9 +449,10 @@ async function start() {
   if (typeof BroadcastChannel === 'function') new BroadcastChannel('swipe').onmessage = refresh;
   document.addEventListener('keydown', (event) => {
     if (event.repeat || event.ctrlKey || event.metaKey || event.altKey
-        || event.target.closest('input, textarea, select, [contenteditable]')) return;
+        || event.target.closest('input, textarea, select, [contenteditable]') || $('help').open) return;
     const key = event.key.toLowerCase();
     if (key === 'u') return undo();
+    if (event.key === '?') return $('help').showModal();
     const card = preferences().page === 'queue' && position.active;
     if (!card) return;
     const actions = {
@@ -403,6 +460,7 @@ async function start() {
       1: () => act(card, 'vote', { option: 'a' }), 2: () => act(card, 'vote', { option: 'b' }),
       '=': () => act(card, 'vote', { option: 'equal' }),
       f: () => act(card, view.byCard.get(cardKey(card))?.flagged ? 'unflag' : 'flag'),
+      s: () => toggleSkip(card, view.byCard.get(cardKey(card))),
       c: () => content.querySelector('.card textarea')?.focus(),
     };
     if (!actions[key]) return;

@@ -1,5 +1,5 @@
 // @ts-check
-// AI Chat Viewer: main thread. Local-first: everything renders from IndexedDB, the network only refreshes.
+// Chats: main thread. Local-first: everything renders from IndexedDB, the network only refreshes.
 import * as db from './db.js';
 import { prepare, search, highlights, exact, exactHighlights } from './fuzzy.js';
 import { renderMarkdown, escapeHtml, PARSER_VERSION } from './parse.js';
@@ -19,8 +19,9 @@ const BADGES = { chatgpt: 'G', claude: 'C', gemini: 'Ge', codex: 'Cx', 'claude-c
 const badge = (/** @type {string} */ s) => BADGES[s] ?? s[0]?.toUpperCase() ?? '?';
 const PAGE = 150;
 
-const prefs = { theme: 'auto', font: 18, leading: 1.62, measure: 68, clamp: 5, mode: 'read', listenPrompts: true,
-  ...JSON.parse(localStorage.getItem('acv-prefs') || '{}') };
+// The theme is shared with Swipe (/shared/theme.js); it is here only so the settings form can show and set it.
+const prefs = { font: 18, leading: 1.62, measure: 68, clamp: 5, mode: 'read', listenPrompts: true,
+  ...JSON.parse(localStorage.getItem('acv-prefs') || '{}'), theme: window.theme.get() };
 
 // ------------------------------------------------------------------ state
 const S = {
@@ -777,7 +778,7 @@ async function openConv(/** @type {string} */ id, /** @type {{m?: number}} */ { 
   else if (pos) restoreAnchor(view, pos);
   else window.scrollTo({ top: 0, behavior: 'instant' });
   lastAnchor = m === undefined ? pos ?? null : null;
-  document.title = `${view.model.title || 'Chat'} · AI Chat Viewer`;
+  document.title = `${view.model.title || 'Chat'} · Chats`;
   $('#conv-title').textContent = view.model.title || S.byId.get(id)?.title || '';
   updateChrome();
   renderRecent();
@@ -1261,7 +1262,7 @@ const SORTS = {
 const FILTERS = ['all', 'starred', 'unread', 'highlights', 'offline', 'chatgpt', 'claude'];
 const currentFilter = () => S.filter;
 function setFilter(/** @type {string} */ f) {
-  S.filter = FILTERS.includes(f) ? f : f === 'updated' ? 'unread' : 'all'; // "updated" was merged into "unread"
+  S.filter = FILTERS.includes(f) ? f : 'all';
   for (const b of $$('button[data-f]')) b.setAttribute('aria-pressed', String(b.dataset.f === S.filter));
 }
 /** Apply a filter. In the library it stays in the URL; elsewhere, `show` opens the library (keys), else it filters in place. */
@@ -1466,7 +1467,7 @@ function highlightGroups() {
 }
 
 function highlightsMarkdown() {
-  const lines = [`# Highlights`, '', `_Exported ${new Date().toISOString().slice(0, 10)} from AI Chat Viewer_`, ''];
+  const lines = [`# Highlights`, '', `_Exported ${new Date().toISOString().slice(0, 10)} from Chats_`, ''];
   for (const g of highlightGroups()) {
     const title = g.e?.title ?? g.id;
     lines.push(`## ${title}`, '', `${srcName(g.e?.source ?? '')}${g.e?.url ? ` · [original](${g.e.url})` : ''} · [viewer](${location.origin}/chats/#/c/${g.id})`, '');
@@ -1596,12 +1597,13 @@ const toggleStarredFilter = () => applyFilter(currentFilter() === 'starred' ? 'a
 // ------------------------------------------------------------------ settings
 function applyPrefs() {
   const r = document.documentElement;
-  r.dataset.theme = prefs.theme;
+  prefs.theme = window.theme.set(prefs.theme);
   r.style.setProperty('--font-size', `${prefs.font}px`);
   r.style.setProperty('--leading', String(prefs.leading));
   r.style.setProperty('--measure', `${prefs.measure}ch`);
   r.style.setProperty('--clamp', String(prefs.clamp));
-  localStorage.setItem('acv-prefs', JSON.stringify(prefs));
+  const { theme, ...reading } = prefs;
+  localStorage.setItem('acv-prefs', JSON.stringify(reading));
 }
 function openSettings() {
   const form = /** @type {HTMLFormElement} */ ($('#settings'));
@@ -1932,31 +1934,11 @@ function bindKeys() {
 // ------------------------------------------------------------------ startup
 async function start() {
   applyPrefs();
+  // The launcher is on the same host's default HTTPS port (the apps run on :8443).
+  if (location.protocol === 'https:') /** @type {HTMLAnchorElement} */ ($('#home-link')).href = `https://${location.hostname}/`;
   bind();
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/chats/sw.js').catch((e) => console.warn('sw', e));
-    const retireRoot = async () => {
-      if (!navigator.serviceWorker.controller?.scriptURL.endsWith('/chats/sw.js')) return;
-      const root = await navigator.serviceWorker.getRegistration('/');
-      if (root?.active?.scriptURL !== new URL('/sw.js', location.origin).href) return;
-      const bridge = await navigator.serviceWorker.register('/app/sw.js');
-      if (bridge.installing) {
-        const worker = bridge.installing;
-        await new Promise((resolve) => {
-          const check = () => {
-            if (['activated', 'redundant'].includes(worker.state)) {
-              worker.removeEventListener('statechange', check);
-              resolve();
-            }
-          };
-          worker.addEventListener('statechange', check);
-          check();
-        });
-      }
-      if (bridge.active) await root.unregister();
-    };
-    navigator.serviceWorker.addEventListener('controllerchange', () => void retireRoot().catch((error) => console.warn('sw migration', error)));
-    void retireRoot().catch((error) => console.warn('sw migration', error));
     let reloading = !navigator.serviceWorker.controller; // first install: nothing to announce
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (reloading) return;
@@ -1973,14 +1955,6 @@ async function start() {
   S.states = new Map(states.map((s) => [s.id, s]));
   S.meta = meta ?? {};
   S.syncCursor = sync?.cursor ?? 0;
-  // Drop fields of removed features (e.g. bookmarks) and leftovers (device-local pins, now stars).
-  const stale = states.filter((r) => Object.keys(r.f).some((f) => !SYNCED.has(f)));
-  for (const r of stale) {
-    for (const f of Object.keys(r.f)) if (!SYNCED.has(f)) delete r.f[f];
-    r.dirty = r.dirty.filter((/** @type {string} */ f) => SYNCED.has(f));
-  }
-  if (stale.length) await db.putMany('state', stale);
-  db.del('meta', 'pins');
   S.cached = new Map(cached);
   renderRecent();
   renderStatus();

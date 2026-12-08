@@ -162,8 +162,7 @@ class Http(unittest.TestCase):
         cfg.update(docs=local_docs, cache=tmp / 'cache', db=tmp / 'state.sqlite', host='plutonium', users=[cls.USER],
                    origin=cls.ORIGIN, upstreams=[{'name': 'graphene', 'url': f'http://127.0.0.1:{cls.upstream.server_port}'}])
         cfg.update(home_origin='https://plutonium.example', tailrun_origin='https://plutonium.example:10000',
-                   home_index=tmp / 'launcher.html', swipe=tmp / 'swipe')
-        cfg['home_index'].write_text('Launcher before edit')
+                   swipe=tmp / 'swipe')
         cls.svc = acv.Service(cfg)
         cls.svc.refresh_local()
         for u in cls.svc.upstreams:
@@ -193,9 +192,14 @@ class Http(unittest.TestCase):
         status, headers, body = self.req('GET', '/', headers=home)
         self.assertEqual(status, 200)
         self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
-        self.assertEqual(body, b'Launcher before edit')
-        self.svc.cfg['home_index'].write_text('Launcher after edit')
-        self.assertEqual(self.req('GET', '/', headers=home)[2], b'Launcher after edit')
+        self.assertIn(b'id="shortcuts"', body)  # home/index.html, from the release
+        # The launcher shares the apps' palette and fonts, but nothing else from shared/ or the apps.
+        status, headers, _ = self.req('GET', '/shared/fonts/literata-latin-wght-normal.woff2', headers=home)
+        self.assertEqual((status, headers['Content-Type']), (200, 'font/woff2'))
+        self.assertEqual(self.req('GET', '/shared/theme.css', headers=home)[0], 200)
+        self.assertEqual(self.req('GET', '/shared/theme.js', headers=home)[0], 200)
+        for path in ('/shared/idb.js', '/shared/fonts/../idb.js', '/chats/app.js', '/home/index.html'):
+            self.assertIn(self.req('GET', path, headers=home)[0], (302, 404), path)
         for path, target in [
             ('/chats/listen.html?chat=abc', self.ORIGIN + '/chats/listen.html?chat=abc'),
             ('/swipe?view=history', self.ORIGIN + '/swipe/?view=history'),
@@ -204,7 +208,7 @@ class Http(unittest.TestCase):
             status, headers, _ = self.req('GET', path, headers=home)
             self.assertEqual(status, 302)
             self.assertEqual(headers['Location'], target)
-        for path in ('/~/Documents/', '/chats/api/state', '/swipe/api/events', '/api/state'):
+        for path in ('/~/Documents/', '/chats/api/state', '/swipe/api/events', '/chats/api/state'):
             self.assertEqual(self.req('GET', path, headers=home)[0], 404)
             self.assertEqual(self.req('POST', path, headers=home)[0], 404)
         for origin in ('https://plutonium.example', 'https://plutonium.example:10000'):
@@ -213,54 +217,57 @@ class Http(unittest.TestCase):
                 self.assertEqual(self.req('GET', path, headers=h)[0], 403)
                 self.assertEqual(self.req('POST', path, headers=h)[0], 403)
         self.assertEqual(self.req('GET', '/chats/api/state')[0], 200)
-        self.assertEqual(self.req('GET', '/api/state')[0], 200)
+        self.assertEqual(self.req('GET', '/api/state')[0], 404)  # the pre-/chats/ alias is gone
         self.assertEqual(self.req('GET', '/swipe/api/events')[0], 200)
         self.assertNotIn('Service-Worker-Allowed', self.req('GET', '/chats/sw.js')[1])
         self.assertNotIn('Service-Worker-Allowed', self.req('GET', '/swipe/sw.js')[1])
 
     def test_auth_and_host(self):
-        self.assertEqual(self.req('GET', '/api/health', auth=False)[0], 403)
-        self.assertEqual(self.req('GET', '/api/health', headers={'Tailscale-User-Login': 'other@example.com'})[0], 403)
-        self.assertEqual(self.req('GET', '/api/health', headers={'Host': 'evil.example'})[0], 403)  # DNS rebinding
-        self.assertEqual(self.req('GET', '/api/health')[0], 200)
+        self.assertEqual(self.req('GET', '/chats/api/health', auth=False)[0], 403)
+        self.assertEqual(self.req('GET', '/chats/api/health', headers={'Tailscale-User-Login': 'other@example.com'})[0], 403)
+        self.assertEqual(self.req('GET', '/chats/api/health', headers={'Host': 'evil.example'})[0], 403)  # DNS rebinding
+        self.assertEqual(self.req('GET', '/chats/api/health')[0], 200)
 
     def test_static_allowlist(self):
-        self.assertEqual(self.req('GET', '/')[1]['Location'], '/chats/')
+        # The app origin's root is the launcher, on the default HTTPS port.
+        self.assertEqual(self.req('GET', '/')[1]['Location'], 'https://plutonium.example/')
         self.assertEqual(self.req('GET', '/chats/')[0], 200)
-        self.assertEqual(self.req('GET', '/app/')[1]['Location'], '/chats/')
-        status, headers, body = self.req('GET', '/sw.js')
+        status, headers, body = self.req('GET', '/chats/sw.js')
         self.assertEqual(status, 200)
         self.assertNotIn(b'__VERSION__', body)
+        self.assertEqual(self.req('GET', '/shared/vendor/marked.esm.js')[0], 200)
+        for path in ('/sw.js', '/app/', '/app/sw.js'):  # retired migration routes
+            self.assertEqual(self.req('GET', path)[0], 404, path)
         self.assertEqual(self.req('GET', '/chats/listen.html')[0], 200)
         for path in ['/acv.py', '/chats/../acv.py', '/deploy/config.plutonium.json', '/index.html', '/listen.html']:
             self.assertEqual(self.req('GET', path)[0], 404, path)
 
     def test_index_merge_prefers_newest_and_delta(self):
-        status, headers, body = self.req('GET', '/api/index')
+        status, headers, body = self.req('GET', '/chats/api/index')
         data = json.loads(body)
         self.assertEqual(data['count'], 3)
         e = next(x for x in data['entries'] if x['source'] == 'chatgpt')
         self.assertEqual((e['host'], e['n']), ('graphene', 3))
-        self.assertEqual(self.req('GET', '/api/index', headers={'If-None-Match': headers['ETag']})[0], 304)
-        delta = json.loads(self.req('GET', f'/api/index?since={e["mtime"] - 1}')[2])
+        self.assertEqual(self.req('GET', '/chats/api/index', headers={'If-None-Match': headers['ETag']})[0], 304)
+        delta = json.loads(self.req('GET', f'/chats/api/index?since={e["mtime"] - 1}')[2])
         self.assertTrue(delta['delta'])
         self.assertIn(e['id'], [x['id'] for x in delta['entries']])
 
     def test_content_upstream_first_then_fallback(self):
         cid = '6b0d55bc-5480-83ec-9d0e-12bafd863631'
-        status, headers, body = self.req('GET', f'/api/c/{cid}')
+        status, headers, body = self.req('GET', f'/chats/api/c/{cid}')
         self.assertEqual((status, headers['X-Chat-Host']), (200, 'graphene'))
         self.assertIn(b'More', body)
         self.assertTrue(headers['Content-Type'].startswith('text/plain'))
-        self.assertEqual(self.req('GET', f'/api/c/{cid}', headers={'If-None-Match': headers['ETag']})[0], 304)
+        self.assertEqual(self.req('GET', f'/chats/api/c/{cid}', headers={'If-None-Match': headers['ETag']})[0], 304)
         up = self.svc.upstreams[0]
         saved, up.url = up.url, 'http://127.0.0.1:9'  # upstream offline
         try:
-            status, headers, body = self.req('GET', f'/api/c/{cid}')
+            status, headers, body = self.req('GET', f'/chats/api/c/{cid}')
             self.assertEqual((status, headers['X-Chat-Host'], headers['X-Chat-Stale']), (200, 'plutonium', '1'))
             self.assertFalse(up.up)  # marked down: later requests skip it immediately
             t = time.time()
-            self.req('GET', f'/api/c/{cid}')
+            self.req('GET', f'/chats/api/c/{cid}')
             self.assertLess(time.time() - t, 0.5)
         finally:
             up.url, up.down_until = saved, 0
@@ -274,25 +281,25 @@ class Http(unittest.TestCase):
         try:
             self.svc.upstream_at = 0  # as if the last check is older than UPSTREAM_TTL
             self.svc.upstreams[0].last_modified = None  # same-second rebuild would fool If-Modified-Since
-            self.assertEqual(json.loads(self.req('GET', '/api/index')[2])['count'], 4)
+            self.assertEqual(json.loads(self.req('GET', '/chats/api/index')[2])['count'], 4)
         finally:
             (tmp / 'up' / 'claude' / 'new chat.md').unlink()
             acv.build_mirror(up_cfg, acv.Indexer(up_cfg))
             self.svc.upstream_at = 0
             self.svc.upstreams[0].last_modified = None
-            self.req('GET', '/api/health')
+            self.req('GET', '/chats/api/health')
 
     def test_write_api_guards(self):
         body = json.dumps({'device': 'dev-test', 'changes': [{'c': 'conv-0001', 'f': 'pos', 'v': {'m': 1}, 't': 5}]})
         json_h = {'Content-Type': 'application/json'}
-        self.assertEqual(self.req('POST', '/api/state', body, json_h)[0], 403)  # no Origin
-        self.assertEqual(self.req('POST', '/api/state', body, {**json_h, 'Origin': 'https://evil.example'})[0], 403)
-        self.assertEqual(self.req('POST', '/api/state', body, {**json_h, 'Origin': self.ORIGIN, 'Sec-Fetch-Site': 'cross-site'})[0], 403)
-        self.assertEqual(self.req('POST', '/api/state', body, {'Content-Type': 'text/plain', 'Origin': self.ORIGIN})[0], 415)
-        self.assertEqual(self.req('POST', '/api/state', body, {**json_h, 'Origin': self.ORIGIN}, auth=False)[0], 403)
-        status, _, data = self.req('POST', '/api/state', body, {**json_h, 'Origin': self.ORIGIN})
+        self.assertEqual(self.req('POST', '/chats/api/state', body, json_h)[0], 403)  # no Origin
+        self.assertEqual(self.req('POST', '/chats/api/state', body, {**json_h, 'Origin': 'https://evil.example'})[0], 403)
+        self.assertEqual(self.req('POST', '/chats/api/state', body, {**json_h, 'Origin': self.ORIGIN, 'Sec-Fetch-Site': 'cross-site'})[0], 403)
+        self.assertEqual(self.req('POST', '/chats/api/state', body, {'Content-Type': 'text/plain', 'Origin': self.ORIGIN})[0], 415)
+        self.assertEqual(self.req('POST', '/chats/api/state', body, {**json_h, 'Origin': self.ORIGIN}, auth=False)[0], 403)
+        status, _, data = self.req('POST', '/chats/api/state', body, {**json_h, 'Origin': self.ORIGIN})
         self.assertEqual((status, json.loads(data)['applied']), (200, 1))
-        rows = json.loads(self.req('GET', '/api/state?since=0')[2])['rows']
+        rows = json.loads(self.req('GET', '/chats/api/state?since=0')[2])['rows']
         self.assertEqual(rows[0]['v'], {'m': 1})
 
 

@@ -45,11 +45,8 @@ try {
   groups.textContent = 'The shortcuts JSON in index.html needs a correction.';
 }
 
-const root = document.documentElement;
-const theme = localStorage.getItem('home-theme');
-if (theme) root.dataset.theme = theme;
-document.getElementById('theme').onclick = () => {
-  const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-  root.dataset.theme = dark ? 'light' : 'dark';
-  localStorage.setItem('home-theme', root.dataset.theme);
-};
+// /shared/theme.js: the button cycles Auto → Paper → Sepia → Dark → Black.
+const button = document.getElementById('theme');
+const showTheme = (theme) => { button.title = button.ariaLabel = `Theme: ${window.theme.names[theme]} (change)`; };
+showTheme(window.theme.get());
+button.onclick = () => showTheme(window.theme.next());

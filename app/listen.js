@@ -8,7 +8,7 @@ const params = new URLSearchParams(location.hash.slice(1));
 const includePrompts = params.get('p') !== '0';
 const results = params.get('r') === '1';
 const WPM = 170;
-const SOURCES = { chatgpt: 'ChatGPT', claude: 'Claude' };
+const SOURCES = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini', codex: 'Codex', 'claude-code': 'Claude Code' }; // as in app.js
 
 function element(/** @type {string} */ tag, text = '', className = '') {
   const node = document.createElement(tag);

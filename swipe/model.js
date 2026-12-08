@@ -19,7 +19,8 @@ export function project(state) {
     const entry = byCard.get(key) ?? { snapshot: event.snapshot, choices: [], comments: [], flags: [], touched: 0 };
     byCard.set(key, entry);
     const timed = { ...event, at: Date.parse(event.time) || 0 };
-    const field = { vote: 'choices', undecide: 'choices', comment: 'comments', flag: 'flags', unflag: 'flags' }[event.op];
+    // Vote, skip and undecide share one timeline: the latest says whether a card is decided, set aside or pending.
+    const field = { vote: 'choices', skip: 'choices', undecide: 'choices', comment: 'comments', flag: 'flags', unflag: 'flags' }[event.op];
     if (!field) continue;
     entry[field].push(timed);
     entry.touched = Math.max(entry.touched, timed.at);
@@ -29,6 +30,8 @@ export function project(state) {
     const choice = latest(entry.choices);
     entry.vote = choice?.op === 'vote' ? choice : undefined;
     entry.option = entry.vote?.option;
+    entry.skipped = choice?.op === 'skip';
+    entry.resolved = entry.vote ?? (entry.skipped ? choice : undefined);
     entry.comment = latest(entry.comments)?.comment ?? '';
     entry.flagged = latest(entry.flags)?.op === 'flag';
   }
@@ -37,15 +40,18 @@ export function project(state) {
 
 export const FILTERS = {
   all: () => true,
-  pending: (entry) => !entry?.option,
-  recent: (entry, now) => !!entry?.vote && now - entry.vote.at < HOUR,
+  pending: (entry) => !entry?.resolved,
+  recent: (entry, now) => !!entry?.resolved && now - entry.resolved.at < HOUR,
   flagged: (entry) => !!entry?.flagged,
 };
 
-// The current card stays put as an anchor when the filter no longer includes it.
-export function browse(cards, matches, key) {
+// The current card stays while it matches the filter, or as an anchor right after you act on it, so a choice
+// doesn't whisk it away. Otherwise the next matching card (wrapping) replaces it; with no match, nothing does.
+export function browse(cards, matches, key, anchored = false) {
   const index = cards.findIndex((card) => cardKey(card) === key);
-  const active = index < 0 ? cards.find(matches) : cards[index];
+  const from = Math.max(index, 0);
+  const active = index >= 0 && (anchored || matches(cards[index])) ? cards[index]
+    : [...cards.slice(from), ...cards.slice(0, from)].find(matches);
   const at = cards.indexOf(active);
   return {
     active, index: at,
@@ -54,7 +60,7 @@ export function browse(cards, matches, key) {
   };
 }
 
-// The first undecided card after this one, wrapping around the deck.
+// The first pending card after this one, wrapping around the deck.
 export function nextPending(cards, byCard, index) {
   const order = [...cards.slice(index + 1), ...cards.slice(0, Math.max(index, 0))];
   return order.find((card) => FILTERS.pending(byCard.get(cardKey(card))));

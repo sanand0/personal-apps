@@ -1,5 +1,69 @@
 # Prompts
 
+## Improve overall UI, 08 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort medium
+-->
+
+You are the owner and long-term maintainer of this codebase. Its design is up to you.
+Read this entire project. Improve the UI of all apps, standardize what's required, fix what's broken, inconsistent, inefficient, or no longer needed.
+Go ahead and implement the changes you're sure about and list the rest for me to review.
+
+--- <!-- steering -->
+
+In swipe/ swiping left goes to the next card, but I would expect swiping RIGHT to lead to the next card.
+
+---
+
+I ran `just deploy`. I noticed a couple of errors:
+
+```
+git ls-files -co --exclude-standard -z | tar --null -czf - -T - | ssh plutonium "C:\Windows\System32\tar.exe -xzf - -C C:\code\personal-apps.new"
+ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.new/deploy/plutonium.ps1 -Mode Stage'
+curl: (7) Failed to connect to 127.0.0.1:8769 after 0 ms: Could not connect to server
+curl: (7) Failed to connect to 127.0.0.1:8769 after 17 ms: Could not connect to server
+Windows staging passed. Logs: C:\Users\Anand\AppData\Local\Temp\personal-apps-0820872aeeaf4a419d64e7206691de1f
+ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.new/deploy/plutonium.ps1 -Mode Install'
+{
+  "version": "0.0.1"
+}
+Rollback backup: C:\code\personal-apps.backups\20261208-132057-565
+curl: (7) Failed to connect to 127.0.0.1:8768 after 0 ms: Could not connect to server
+Application installed. Verify the existing 8443 origin before cutting over routes.
+```
+
+Also, in swipe/
+
+- The popup "Comments saved" appears on top of "Next pending" and the comments and is distracting. Maybe make it appear elsewhere, subtly?
+- How can I mark a decision as "Skip"? I'd like that as an option. Maybe alongside Flag?
+- `?` should show keyboard shortcuts.
+- Maybe use background color to differentiate pending vs resolved decisions?
+
+Currently, https://plutonium.tail87dc61.ts.net:8443/ redirects to https://plutonium.tail87dc61.ts.net:8443/chat/
+Instead it should redirect to https://plutonium.tail87dc61.ts.net/
+
+--- <!-- steering -->
+
+Let's pick a single palette of colors. Maybe via a single shared CSS file.
+Fix the deployed index.html on Plutonium. I'm not sure what you meant by "is your copy" but do what's consistent and clean. Ignore any changes I made.
+I've reloaded on all devices, so you can delete old migration code.
+Feel free to move shared stuff under shared/ and revise code accordingly.
+Not sure what port is using 8799 - check it out. I suspect it's related to ai-chat-viewer / tailrun since I don't intend running anything else important on Plutonium. Let me know and I'll decide what to do with it.
+Let me know of any other pending decisions.
+
+---
+
+In swipe/ when we filter by pending, flagged etc. and it has no items, showing the current decision feels a little confusing. Maybe show that there are no decisions ... worded appropriately?
+Could the history view be more concise? It's more for rapid scanning - i.e. listing decisions and my choice / status. Clicking it could lead to the card.
+
+---
+
+Run just deploy. Kill port 8799. Let chats and swipe share one setting for themes. Commit and push including prompts.md.
+
+<!-- claude --resume 12d20ae1-61f1-4da2-984d-016c173ae2cc -->
+
 ## Improve swipe UI, 08 Dec 2026
 
 <!--

@@ -3,7 +3,7 @@
 // Safety model: raw HTML is never passed through. Only a few attribute-less formatting tags and
 // <details>/<summary> structure survive; everything else is escaped or converted to text. CSP
 // (script-src 'self', img-src 'self' data:) is the backstop.
-import { Marked } from './vendor/marked.esm.js';
+import { Marked } from '../shared/vendor/marked.esm.js';
 import { richToMarkdown } from './vendor/rich-to-markdown.js';
 
 export const PARSER_VERSION = 7;

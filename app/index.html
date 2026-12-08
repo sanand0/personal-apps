@@ -6,15 +6,17 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f4efe4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#16181b" media="(prefers-color-scheme: dark)">
-  <title>AI Chat Viewer</title>
+  <title>Chats</title>
   <meta name="description" content="Private reader for ChatGPT and Claude conversations: offline, resumable, listenable.">
   <meta name="robots" content="noindex, nofollow">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="preload" href="fonts/ibm-plex-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="fonts/literata-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/shared/fonts/ibm-plex-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/shared/fonts/literata-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/shared/theme.css">
   <link rel="stylesheet" href="app.css">
+  <script src="/shared/theme.js"></script>
   <script src="boot.js"></script>
   <script type="module" src="app.js"></script>
 </head>
@@ -22,6 +24,7 @@
   <aside id="library" aria-label="Conversations">
     <header class="lib-head">
       <div class="brand"><svg class="i"><use href="icons.svg#book-open"/></svg> Chats</div>
+      <a class="icon-btn" id="home-link" href="/" title="All apps" aria-label="All apps"><svg class="i"><use href="icons.svg#layout-grid"/></svg></a>
       <button class="icon-btn" id="open-highlights" title="Highlights"><svg class="i"><use href="icons.svg#highlighter"/></svg></button>
       <button class="icon-btn" id="open-settings" title="Reading settings"><svg class="i"><use href="icons.svg#settings"/></svg></button>
       <button class="icon-btn lib-close" id="close-library" title="Back to reading (Esc)"><svg class="i"><use href="icons.svg#x"/></svg></button>
@@ -60,7 +63,7 @@
     <header id="bar">
       <button class="icon-btn" id="show-library" title="Chats (Ctrl+P)"><svg class="i"><use href="icons.svg#list"/></svg></button>
       <button id="bar-title" title="Prompts in this chat">
-        <span id="conv-title">AI Chat Viewer</span>
+        <span id="conv-title">Chats</span>
         <span id="cur-prompt"></span>
       </button>
       <div class="seg" id="modes" role="radiogroup" aria-label="Reading mode">

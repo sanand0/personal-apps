@@ -1,4 +1,4 @@
-import { lexer } from '/chats/vendor/marked.esm.js';
+import { lexer } from '/shared/vendor/marked.esm.js';
 
 export function element(tag, text, className) {
   const node = document.createElement(tag);

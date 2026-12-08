@@ -119,13 +119,15 @@ try {
   await key(laptop, 'ArrowLeft');
   await question(laptop, 'Third choice?');
   assert.equal(await laptop.evaluate("document.querySelector('#next-pending').disabled"), true);
+  // A filter that excludes the current card moves to the next card it includes (wrapping around).
   await laptop.click('[data-filter=recent]');
-  await key(laptop, 'ArrowLeft');
+  await question(laptop, 'First choice?');
+  await key(laptop, 'ArrowRight');
   await question(laptop, 'Second choice?');
   await laptop.click('.card .option:last-child');
   await selected(laptop, 'Delta');
   await press(laptop, 'Undecide');
-  await toast(laptop, 'Choice cleared');
+  await toast(laptop, 'Back to pending');
   await laptop.click('#next-pending');
   await question(laptop, 'Third choice?');
   await laptop.click('[data-filter=all]');
@@ -134,9 +136,21 @@ try {
   await key(laptop, 'f');
   await toast(laptop, 'Flagged to revisit');
   assert.equal(await count(laptop, 'flagged'), 1);
+  // Skip sets a card aside (out of Pending, sunken), and again returns it.
+  const pendingBefore = await count(laptop, 'pending');
+  await key(laptop, 's');
+  await toast(laptop, 'Skipped');
+  await laptop.wait("document.querySelector('.card').dataset.status === 'skipped'", 'skipped status');
+  assert.equal(await count(laptop, 'pending'), pendingBefore - 1);
+  await key(laptop, 's');
+  await toast(laptop, 'Back to pending');
+  assert.equal(await count(laptop, 'pending'), pendingBefore);
+  await key(laptop, '?');
+  await laptop.wait("document.querySelector('#help').open", 'help dialog');
+  await laptop.evaluate("document.querySelector('#help').close()");
   // Comments are typed in place and save when you pause or leave the box.
   await laptop.evaluate("(() => { const t = document.querySelector('.card textarea'); t.focus(); t.value = 'Offline comment'; t.dispatchEvent(new Event('input')); t.blur(); })()");
-  await toast(laptop, 'Comment saved');
+  await laptop.wait("document.querySelector('.card .saved').textContent === 'Saved'", 'comment saved in the box');
   await laptop.call('Page.reload');
   await question(laptop, 'Second choice?');
   await laptop.wait("document.querySelector('.card textarea').value === 'Offline comment'", 'comment after offline reload');
@@ -144,15 +158,27 @@ try {
   await toast(laptop, 'Undone');
   await laptop.wait("document.querySelector('.card textarea').value === ''", 'undo comment across reload');
   await laptop.click('#history-tab');
-  await laptop.wait("document.querySelector('.entry .flag[aria-pressed=true]')", 'flag shown in history');
+  await laptop.wait("document.querySelector('.history .row[data-flagged]')", 'flag shown in history');
+  // A History row opens its card, even when the filter would not include it.
+  await laptop.click('[data-filter=flagged]');
+  await laptop.click('.history .row[data-flagged]');
+  await question(laptop, 'Second choice?');
+  // A filter with no cards says so (Second, the flagged one, is not in "Other"), and offers to show all.
+  const category = (name) => laptop.evaluate(`(() => { const s = document.querySelector('#category'); s.value = '${name}'; s.dispatchEvent(new Event('change')); })()`);
+  await category('Other');
+  await laptop.wait("document.querySelector('.empty')?.textContent.startsWith('No flagged decisions in Other')", 'empty filter says so');
+  await laptop.click('.empty button');
+  await question(laptop, 'Third choice?');
+  await category('');
+  await laptop.click('#history-tab');
 
   await Promise.all([phone.offline(false), laptop.offline(false)]);
   await Promise.all([phone.evaluate("window.dispatchEvent(new Event('online'))"), laptop.evaluate("window.dispatchEvent(new Event('online'))")]);
   await Promise.all([synced(phone, 'phone reconnect'), synced(laptop, 'laptop reconnect')]);
   await laptop.click('#sync-status');
-  await laptop.wait("document.querySelectorAll('.entry').length === 2", 'both devices in history');
+  await laptop.wait("document.querySelectorAll('.history .row').length === 2", 'both devices in history');
   // The latest choice wins across devices; the earlier one stays in the record.
-  await laptop.wait("[...document.querySelectorAll('.entry')].some(e=>e.querySelector('h2').textContent==='First choice?' && e.querySelector('.option[aria-pressed=true]')?.textContent==='Alpha' && e.textContent.includes('Beta → Alpha'))", 'latest wins, change recorded');
+  await laptop.wait("[...document.querySelectorAll('.history .row')].some(e=>e.querySelector('.question').textContent==='First choice?' && e.querySelector('.answer').textContent==='Alpha' && e.textContent.includes('Beta → Alpha'))", 'latest wins, change recorded');
   await phone.click('#sync-status');
   await question(phone, 'First choice?');
   await selected(phone, 'Alpha');
@@ -175,7 +201,7 @@ try {
     writeFileSync(path + '.reset-test', '');
     renameSync(path + '.reset-test', path);
     await laptop.click('#sync-status');
-    await laptop.wait("!document.querySelector('.entry')", 'cleared journal replaces synchronized history');
+    await laptop.wait("!document.querySelector('.history .row')", 'cleared journal replaces synchronized history');
     await phone.offline(false);
     await phone.evaluate("window.dispatchEvent(new Event('online'))");
     await phone.wait("fetch('/swipe/api/events').then(r=>r.json()).then(result=>result.events.some(e=>e.answer==='Delta'))",
@@ -185,7 +211,7 @@ try {
     console.log('Journal reset rebuilt History and kept only the previously unsent choice');
   }
   await Promise.all([laptop.close(), phone.close()]);
-  console.log('Swipe E2E passed: swipe/arrow browsing, fixed nav, quick offline taps, filters, next pending, undecide, flag, inline comments, offline reload, latest-wins sync');
+  console.log('Swipe E2E passed: swipe/arrow browsing, fixed nav, quick offline taps, filters, next pending, undecide, flag, skip, help, inline comments, offline reload, latest-wins sync');
 } finally {
   socket.close();
 }

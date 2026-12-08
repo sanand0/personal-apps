@@ -46,17 +46,13 @@ stage:
 plutonium: stage
     ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.new/deploy/plutonium.ps1 -Mode Install'
 
-# One-time launcher and Tailrun route migration. Run after verifying the new app.
-routes:
-    ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.live/deploy/plutonium.ps1 -Mode Tailrun'
-    curl --fail --silent --show-error --max-time 20 -o /dev/null https://plutonium.tail87dc61.ts.net:10000/tailrun/run
-    ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.live/deploy/plutonium.ps1 -Mode Routes'
-
 # Smoke test the canonical URL from this machine (must be on the tailnet)
+# A just-restarted server answers 503 until it has loaded the chat index, so wait for that first.
 smoke:
-    curl -sf {{canonical}}/api/health | jaq -c '.hosts[] | {name, ok, count}'
+    curl -sf -o /dev/null --retry 20 --retry-delay 2 {{canonical}}/chats/api/index
+    curl -sf {{canonical}}/chats/api/health | jaq -c '.hosts[] | {name, ok, count}'
     curl -sf -o /dev/null -w 'app %{http_code} %{size_download}B %{time_total}s\n' {{canonical}}/chats/
-    curl -sf -o /dev/null -w 'index %{http_code} %{size_download}B (gzip) %{time_total}s\n' -H 'Accept-Encoding: gzip' {{canonical}}/api/index
+    curl -sf -o /dev/null -w 'index %{http_code} %{size_download}B (gzip) %{time_total}s\n' -H 'Accept-Encoding: gzip' {{canonical}}/chats/api/index
 
 # Test, deploy everywhere, smoke test
 deploy: test graphene plutonium smoke
