@@ -76,6 +76,19 @@ function Stop-App {
   }
 }
 
+function Move-Release($source, $destination) {
+  # Windows can release the Python listener before cmd.exe finishes releasing its working directory.
+  for ($attempt = 0; $attempt -lt 20; $attempt++) {
+    try {
+      Move-Item -LiteralPath $source -Destination $destination -ErrorAction Stop
+      return
+    } catch [System.IO.IOException] {
+      if ($attempt -eq 19 -or (Test-Path $destination)) { throw }
+      Start-Sleep -Milliseconds 500
+    }
+  }
+}
+
 function Restore-App($dir) {
   $expectedRoot = (Resolve-Path $backups).Path
   $dir = (Resolve-Path $dir).Path
@@ -84,9 +97,9 @@ function Restore-App($dir) {
   }
   Stop-App
   if ((Test-Path "$dir\previous-live") -and (Test-Path $live)) {
-    Move-Item $live (Join-Path $dir ("failed-live-" + [guid]::NewGuid().ToString('N')))
+    Move-Release $live (Join-Path $dir ("failed-live-" + [guid]::NewGuid().ToString('N')))
   }
-  if (Test-Path "$dir\previous-live") { Move-Item "$dir\previous-live" $live }
+  if (Test-Path "$dir\previous-live") { Move-Release "$dir\previous-live" $live }
   Copy-Item "$dir\config.json" $config -Force
   $xml = Get-Content "$dir\AIChatViewer.xml" -Raw
   Register-ScheduledTask -TaskName $task -Xml $xml -Force | Out-Null
@@ -158,8 +171,8 @@ if ($Mode -eq 'Install') {
   Write-Host "Rollback backup: $backupDir"
   Stop-App
   try {
-    if (Test-Path $live) { Move-Item $live "$backupDir\previous-live" }
-    Move-Item $staged $live
+    if (Test-Path $live) { Move-Release $live "$backupDir\previous-live" }
+    Move-Release $staged $live
     Write-Config $config $settings
     $action = New-ScheduledTaskAction -Execute "$live\deploy\serve.cmd" -WorkingDirectory $live
     Set-ScheduledTask -TaskName $task -Action $action | Out-Null
