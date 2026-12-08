@@ -256,7 +256,7 @@ class SwipeStore:
         op, seen = row.get('op'), row.get('seen')
         if max_seen is None:
             max_seen = 2**53 - 1
-        if op not in ('vote', 'comment', 'skip', 'undo', 'archive', 'unarchive', 'undecide') or type(seen) is not int or not 0 <= seen <= max_seen:
+        if op not in ('vote', 'comment', 'skip', 'undo', 'archive', 'unarchive', 'undecide', 'flag', 'unflag') or type(seen) is not int or not 0 <= seen <= max_seen:
             raise ValueError('invalid operation or sync cursor')
         event = {key: row[key] for key in ('id', 'device', 'op', 'seen')}
         event['time'] = string(row.get('time'), 40, True)

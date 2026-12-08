@@ -77,14 +77,15 @@ class SwipeTest(unittest.TestCase):
         self.assertEqual({event['rev'] for event in result['events']}, {self.card['rev']})
 
     def test_archive_unarchive_and_undecide_survive_restart(self):
-        operations = [self.event(), self.event('archive', op='archive'),
+        operations = [self.event(), self.event('flag', op='flag'), self.event('unflag', op='unflag'),
+                      self.event('archive', op='archive'),
                       self.event('restore', op='unarchive'), self.event('clear', op='undecide'),
                       self.event('undo-clear', op='undo', target='clear')]
         reply = self.store.sync(0, operations)
         self.assertEqual([row['op'] for row in reply['events']],
-                         ['vote', 'archive', 'unarchive', 'undecide', 'undo'])
+                         ['vote', 'flag', 'unflag', 'archive', 'unarchive', 'undecide', 'undo'])
         restarted = SwipeStore(self.root, self.cache)
-        self.assertEqual(restarted.sync(5, operations)['ack'], [event['id'] for event in operations])
+        self.assertEqual(restarted.sync(7, operations)['ack'], [event['id'] for event in operations])
         self.assertEqual(restarted.sync(0)['events'], reply['events'])
 
     def test_deleting_middle_row_resets_same_cursor_without_renumbering(self):

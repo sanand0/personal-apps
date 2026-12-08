@@ -1,5 +1,41 @@
 # Prompts
 
+## Improve swipe UI, 08 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort medium
+-->
+
+Here are my observations from using swipe/ (check prompts.md and `~/Documents/chatgpt/Gamify Productive Free Time.md` for context.)
+
+- Swipe right / left isn't moving to the next decision smoothly.
+- Let me know that I am on decision 3 of 35, for example. And how many were decided in the last hour. Allow me to click to filter by those.
+- Add a bit more verbatim context rather than just a link to ChatGPT. I shouldn't have to click to expand and see the context either.
+- Why do I need a sync now button? Can we either eliminate it or indicate when it is required and once it is synchronised we disable it or something? Ideally we should not even need a sync now button, just a status of when it was last synced and how many actions are pending for sync, maybe, and that too, very subtly.
+- On mobile with a poor network, the choice I make isn't getting recorded sometimes. But this app should work even when I am offline and resolve conflicts on sync based on latest first, but recording any changes of decision.
+- Improve the UI for the comments pop-up and the button sizing since some of the button rows spill over to two rows on mobile.
+- On my mobile, I have enabled dark theme for all web pages on Edge, which means that there isn't that much of a difference between dark mode and light mode, but some of the UI elements may change slightly for the worse. Make sure that in any case, all UI elements are clearly visible as intended.
+- In the history as well as the cards, show my comments if present without needing to click on the edit comment button. Ideally, I would like to just type comments directly without any edit comments button or popup.
+- Position the previous and next buttons in a way that even if the text content grows or shrinks these buttons stay in the same position, allowing me to click next or previous repeatedly by tapping the same spot.
+- Allow me to jump to the next pending decision.
+- On mobile, with the current font sizes, showing the two options as cards side by side is actually a little hard to read since there are too few words per line.
+- Maybe place the equal button between the two options so it is easier for me to spot it.
+- The intended purpose of Archive was to "flush" decisions made so far in a session and just focus on the rest. But I might need to revisit those. What's a good design for that, since Archive is a bit confusing to me now?
+- Some decisions, I want to flag off to revisit. Maybe allow me to toggle a flag on those.
+
+---
+
+The =Equal can be less wide while in horizontal layout, maybe covering the same full height as both adjoining cards?
+
+---
+
+The "Apps" link on the top right feels ugly. You can remove or move it. Also, feel free to replace the aesthetics with what you believe looks good.
+
+---
+
+Squash all commits in this session into one (including this prompts.md). Deploy and sync (pull) on plutonium.
+
 ## Create personal-apps - swipe, 08 Dec 2026
 
 <!--
@@ -403,6 +439,11 @@ Also allow me to "Undecide" on any card or in history.
 --- <!-- steering -->
 
 Include the prompts.md I'm editing when you commit.
+
+---
+
+I've cleared out decisions-2026-12.jsonl, i.e. removed all my decisions. Now I get a HTTP 403 on events?since=22.
+How do we design this to be more robust, i.e. if I'm running a few tests and I decide to delete a few rows, the app should still work.
 
 <!-- codex resume 01a2536b-be0a-7e20-abb6-4eea45aa8c8b -->
 

@@ -59,116 +59,133 @@ try {
     "document.querySelector('.card h2')?.textContent === " + JSON.stringify(text), text);
   const key = (device, name) => device.evaluate(
     "document.body.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:" + JSON.stringify(name) + "}))");
-  const action = (device, name, within = '.card') => device.evaluate(
+  const press = (device, name, within = '.card') => device.evaluate(
     "[...document.querySelectorAll(" + JSON.stringify(within + " button") + ")].find(b=>b.textContent.trim().startsWith(" +
     JSON.stringify(name) + ")).click()");
-  const selected = (device, option) => device.wait(
-    "document.querySelector('.option[aria-pressed=true]')?.textContent === " + JSON.stringify(option), 'selected ' + option);
+  const selected = (device, option, within = '.card') => device.wait(
+    "document.querySelector(" + JSON.stringify(within + " .option[aria-pressed=true]") + ")?.textContent === " + JSON.stringify(option),
+    'selected ' + option);
+  const toast = (device, text) => device.wait("document.querySelector('#toast span').textContent === " + JSON.stringify(text), text);
+  const count = (device, filter) => device.evaluate(`+document.querySelector('[data-filter=${filter}] b').textContent`);
+  const outbox = (device) => device.evaluate("import('/swipe/sync.js').then(m=>m.db()).then(s=>s.pending.filter(e=>!e.acked).length)");
+  const synced = (device, label) => device.wait("/Synced/.test(document.querySelector('#sync-status').textContent)", label);
 
+  // Layout: no sideways scroll, context visible without a click, unselected options look alike.
   assert.equal(await phone.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), true);
-  assert.equal(await phone.evaluate("document.querySelector('.card strong').textContent"), 'Some notes');
+  assert.equal(await phone.evaluate("document.querySelector('.card .context strong').textContent"), 'Some notes');
+  assert.equal(await phone.evaluate("!!document.querySelector('.card .context').checkVisibility()"), true);
   assert.equal(await phone.evaluate("document.querySelectorAll('.card script,.card a[href^=javascript]').length"), 0);
   assert.equal(await phone.evaluate("new Set([...document.querySelectorAll('.option')].map(e=>getComputedStyle(e).backgroundColor)).size"), 1);
+  assert.equal(await phone.evaluate("document.querySelector('.card h2').textContent"), 'First choice?');
+  assert.equal(await phone.evaluate("document.querySelector('.meta').textContent.includes('1 of 3')"), true);
+  // Equal sits between the two options, and the navigation bar's buttons stay on one row.
+  assert.deepEqual(await phone.evaluate("[...document.querySelector('.choices').children].map(b=>b.className)"), ['option', 'equal', 'option']);
+  assert.equal(await phone.evaluate("new Set([...document.querySelectorAll('#action-bar button')].map(b=>Math.round(b.getBoundingClientRect().top))).size"), 1);
+  const bar = () => phone.evaluate("JSON.stringify([...document.querySelectorAll('#previous,#next')].map(b=>b.getBoundingClientRect().top))");
+  const barBefore = await bar();
+
   await Promise.all([phone.offline(true), laptop.offline(true)]);
-  await phone.evaluate("document.querySelector('.card details').open = false");
+  // A drag that starts on an option moves to the next card and does not vote.
   const { x, y } = await phone.evaluate("(() => {const b=document.querySelector('.option').getBoundingClientRect(); return {x:b.x+22,y:b.y+14}})()");
   const touch = (type, touchPoints) => phone.call('Input.dispatchTouchEvent', { type, touchPoints });
   await touch('touchStart', [{ x, y }]);
-  for (let i = 1; i <= 8; i++) await touch('touchMove', [{ x: x + i * 13, y }]);
+  for (let i = 1; i <= 10; i++) await touch('touchMove', [{ x: x + i * 15, y }]);
   await touch('touchEnd', []);
   await question(phone, 'Second choice?');
-  assert.equal(await phone.evaluate("document.querySelectorAll('.option[aria-pressed=true]').length"), 0);
+  assert.equal(await bar(), barBefore, 'Previous and Next stay in place');
+  assert.equal(await outbox(phone), 0);
+  await delay(400);
+  // Quick taps offline: every one is recorded, the last one shows.
+  await phone.evaluate("(() => { const [a, b] = document.querySelectorAll('.card .option'); a.click(); b.click(); a.click(); })()");
+  await selected(phone, 'Gamma');
+  await phone.wait("document.querySelector('.card .when').textContent.endsWith('Changes: Gamma → Delta → Gamma')", 'three taps stored');
   await key(phone, 'ArrowLeft');
   await question(phone, 'First choice?');
-  await phone.click('.option:last-child');
+  await phone.click('.card .option:last-child');
   await selected(phone, 'Beta');
-  await laptop.click('.option:first-child');
+  await delay(20);
+  await laptop.click('.card .option:first-child');
   await selected(laptop, 'Alpha');
-  await question(laptop, 'First choice?');
-  await key(laptop, 'ArrowRight');
-  await question(laptop, 'Second choice?');
-  await action(laptop, 'Equal');
-  await laptop.wait("document.querySelector('button[aria-pressed=true]') && [...document.querySelectorAll('.card button[aria-pressed=true]')].some(b=>b.textContent === 'Equal')", 'Equal selected');
-  await key(laptop, 'ArrowRight');
-  await question(laptop, 'Third choice?');
-  await laptop.click('#pending-only');
-  await key(laptop, 'ArrowLeft');
-  await question(laptop, 'Third choice?');
-  await laptop.click('#pending-only');
-  await key(laptop, 'ArrowLeft');
-  await question(laptop, 'Second choice?');
-  await laptop.click('.option:last-child');
-  await selected(laptop, 'Delta');
-  await action(laptop, 'Undecide');
-  await laptop.wait("document.querySelector('#feedback').textContent === 'Choice cleared'", 'undecide on card');
-  await key(laptop, 'ArrowRight');
-  await laptop.click('#pending-only');
-  await key(laptop, 'ArrowLeft');
-  await question(laptop, 'Second choice?');
-  await key(laptop, 'a');
-  await question(laptop, 'Third choice?');
-  await key(laptop, 'ArrowLeft');
-  await question(laptop, 'Third choice?');
 
-  await laptop.click('#history-tab');
-  await laptop.evaluate("document.querySelectorAll('.history-entry').forEach(entry=>entry.open=true)");
-  await laptop.wait("document.body.innerText.includes('Archived')", 'archive in history');
-  await action(laptop, 'Unarchive', '.history-entry[open]');
-  await laptop.wait("!document.body.innerText.includes('Archived')", 'unarchive in history');
-  await laptop.click('#queue-tab');
+  await key(laptop, 'ArrowRight');
+  await question(laptop, 'Second choice?');
+  await key(laptop, '=');
+  await laptop.wait("document.querySelector('.card .equal[aria-pressed=true]')", 'Equal selected');
+  await key(laptop, 'ArrowRight');
   await question(laptop, 'Third choice?');
+  assert.equal(await count(laptop, 'pending'), 1);
+  assert.equal(await count(laptop, 'recent'), 2);
+  await laptop.click('[data-filter=pending]');
+  await key(laptop, 'ArrowLeft');
+  await question(laptop, 'Third choice?');
+  assert.equal(await laptop.evaluate("document.querySelector('#next-pending').disabled"), true);
+  await laptop.click('[data-filter=recent]');
   await key(laptop, 'ArrowLeft');
   await question(laptop, 'Second choice?');
-  await action(laptop, 'Comment');
-  await laptop.evaluate("document.querySelector('textarea').value='Offline comment'; document.querySelector('[value=save]').click()");
-  await laptop.wait("document.querySelector('#feedback').textContent === 'Comment saved'", 'comment saved offline');
+  await laptop.click('.card .option:last-child');
+  await selected(laptop, 'Delta');
+  await press(laptop, 'Undecide');
+  await toast(laptop, 'Choice cleared');
+  await laptop.click('#next-pending');
+  await question(laptop, 'Third choice?');
+  await laptop.click('[data-filter=all]');
+  await key(laptop, 'ArrowLeft');
+  await question(laptop, 'Second choice?');
+  await key(laptop, 'f');
+  await toast(laptop, 'Flagged to revisit');
+  assert.equal(await count(laptop, 'flagged'), 1);
+  // Comments are typed in place and save when you pause or leave the box.
+  await laptop.evaluate("(() => { const t = document.querySelector('.card textarea'); t.focus(); t.value = 'Offline comment'; t.dispatchEvent(new Event('input')); t.blur(); })()");
+  await toast(laptop, 'Comment saved');
   await laptop.call('Page.reload');
-  await laptop.wait("!!document.querySelector('.card')", 'offline launch with journal');
-  await laptop.click('#undo');
-  await laptop.wait("document.querySelector('#feedback').textContent === 'Undone'", 'undo across reload');
+  await question(laptop, 'Second choice?');
+  await laptop.wait("document.querySelector('.card textarea').value === 'Offline comment'", 'comment after offline reload');
+  await key(laptop, 'u');
+  await toast(laptop, 'Undone');
+  await laptop.wait("document.querySelector('.card textarea').value === ''", 'undo comment across reload');
+  await laptop.click('#history-tab');
+  await laptop.wait("document.querySelector('.entry .flag[aria-pressed=true]')", 'flag shown in history');
 
   await Promise.all([phone.offline(false), laptop.offline(false)]);
   await Promise.all([phone.evaluate("window.dispatchEvent(new Event('online'))"), laptop.evaluate("window.dispatchEvent(new Event('online'))")]);
-  await Promise.all([phone.wait("document.querySelector('#status').textContent.includes('Synced')", 'phone reconnect'),
-    laptop.wait("document.querySelector('#status').textContent.includes('Synced')", 'laptop reconnect')]);
-  await laptop.click('#sync');
-  await laptop.wait("document.querySelector('#status').textContent.includes('Synced')", 'pull concurrent events');
-  await laptop.click('#history-tab');
-  await laptop.evaluate("document.querySelectorAll('.history-entry').forEach(entry=>entry.open=true)");
-  await laptop.wait("document.body.innerText.includes('Concurrent edits') && document.body.innerText.includes('Alpha') && document.body.innerText.includes('Beta')", 'both offline answers retained');
-  assert.equal(await laptop.evaluate("document.body.innerText.includes('Offline comment')"), false);
-  await action(laptop, 'Undecide', '.history-entry[open]:has(summary):has(.option[aria-pressed=true])');
-  await laptop.wait("document.body.innerText.includes('Undecided') && !document.body.innerText.includes('Concurrent edits')", 'undecide in history');
+  await Promise.all([synced(phone, 'phone reconnect'), synced(laptop, 'laptop reconnect')]);
+  await laptop.click('#sync-status');
+  await laptop.wait("document.querySelectorAll('.entry').length === 2", 'both devices in history');
+  // The latest choice wins across devices; the earlier one stays in the record.
+  await laptop.wait("[...document.querySelectorAll('.entry')].some(e=>e.querySelector('h2').textContent==='First choice?' && e.querySelector('.option[aria-pressed=true]')?.textContent==='Alpha' && e.textContent.includes('Beta → Alpha'))", 'latest wins, change recorded');
+  await phone.click('#sync-status');
+  await question(phone, 'First choice?');
+  await selected(phone, 'Alpha');
   if (process.env.RESET_TEST_FILE) {
     assert.equal(new URL(base).hostname, '127.0.0.1', 'Only reset a local fixture');
     const { writeFileSync, renameSync } = await import('node:fs');
     const path = process.env.RESET_TEST_FILE;
-    await laptop.wait("document.querySelector('#status').textContent.includes('Synced')", 'last action acknowledged');
-    await phone.wait("document.querySelector('#status').textContent.includes('Synced')", 'phone has no earlier queued votes');
+    await synced(laptop, 'last action acknowledged');
+    await synced(phone, 'phone has no earlier queued votes');
     // CDP's offline setting applies to the page. Background Sync can still reach the server.
     await phone.evaluate("if (typeof SyncManager !== 'undefined') SyncManager.prototype.register = async () => undefined");
     await phone.offline(true);
     await key(phone, 'ArrowRight');
     await question(phone, 'Second choice?');
-    await phone.click('.option:first-child');
-    await selected(phone, 'Gamma');
-    await phone.wait("import('/swipe/sync.js').then(m=>m.db()).then(s=>s.pending.some(e=>e.answer==='Gamma' && !e.acked))",
+    await phone.click('.card .option:last-child');
+    await selected(phone, 'Delta');
+    await phone.wait("import('/swipe/sync.js').then(m=>m.db()).then(s=>s.pending.some(e=>e.answer==='Delta' && !e.acked))",
       'vote held in the offline outbox');
 
     writeFileSync(path + '.reset-test', '');
     renameSync(path + '.reset-test', path);
-    await laptop.click('#sync');
-    await laptop.wait("!document.querySelector('.history-entry')", 'cleared journal replaces synchronized history');
+    await laptop.click('#sync-status');
+    await laptop.wait("!document.querySelector('.entry')", 'cleared journal replaces synchronized history');
     await phone.offline(false);
     await phone.evaluate("window.dispatchEvent(new Event('online'))");
-    await phone.wait("fetch('/swipe/api/events').then(r=>r.json()).then(result=>result.events.some(e=>e.answer==='Gamma'))",
+    await phone.wait("fetch('/swipe/api/events').then(r=>r.json()).then(result=>result.events.some(e=>e.answer==='Delta'))",
       'offline choice uploaded after reset');
     const reply = await (await fetch(base + '/swipe/api/events')).json();
-    assert.deepEqual(reply.events.map((event) => event.answer), ['Gamma']);
+    assert.deepEqual(reply.events.map((event) => event.answer), ['Delta']);
     console.log('Journal reset rebuilt History and kept only the previously unsent choice');
   }
   await Promise.all([laptop.close(), phone.close()]);
-  console.log('Swipe Edge E2E passed: browse by swipe/arrow, highlight/revise, Pending boundaries, archive/unarchive, undecide, offline reload and concurrent sync');
+  console.log('Swipe E2E passed: swipe/arrow browsing, fixed nav, quick offline taps, filters, next pending, undecide, flag, inline comments, offline reload, latest-wins sync');
 } finally {
   socket.close();
 }

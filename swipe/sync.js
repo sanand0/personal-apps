@@ -12,7 +12,8 @@ async function request(url, options = {}) {
   const response = await fetch(url, { ...options, cache: 'no-store', signal: AbortSignal.timeout(12000) });
   if (!response.ok && response.status !== 304) {
     const message = await response.json().catch(() => null);
-    throw new Error(message?.error || `Server returned ${response.status}`);
+    // A server's answer needs attention. A missing answer only needs a retry.
+    throw Object.assign(new Error(message?.error || `Server returned ${response.status}`), { server: response.status < 500 });
   }
   return response;
 }
@@ -68,6 +69,7 @@ export function sync() {
     try {
       const [events, deck] = await Promise.allSettled([updateEvents(), updateDeck()]);
       if (events.status === 'rejected') throw events.reason;
+      await db((state) => ({ ...state, syncedAt: Date.now() }));
       if (deck.status === 'rejected') throw deck.reason;
     } finally {
       signal?.postMessage('sync');
