@@ -20,6 +20,7 @@
     <nav aria-label="Swipe views">
       <button id="queue-tab" type="button">Queue</button>
       <button id="history-tab" type="button">History</button>
+      <button id="pending-only" type="button" aria-pressed="false">Pending</button>
       <label><span class="sr-only">Category</span><select id="category"></select></label>
     </nav>
     <div id="status" class="status" role="status"></div>
@@ -28,6 +29,8 @@
       <p>Opening your deck…</p>
     </section>
     <div id="action-bar">
+      <button id="previous" type="button" aria-label="Previous decision">← Previous</button>
+      <button id="next" type="button" aria-label="Next decision">Next →</button>
       <button id="undo" type="button">Undo <kbd>U</kbd></button>
       <button id="sync" type="button">Sync now</button>
     </div>

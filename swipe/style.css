@@ -5,8 +5,7 @@
   --ink: light-dark(#182a26, #f3eee4);
   --muted: light-dark(#54645c, #b6c4b8);
   --line: light-dark(#c5cdc0, #53655b);
-  --a: light-dark(#eee1cf, #44372d);
-  --b: light-dark(#dce9dd, #29433b);
+  --selected: light-dark(#dce9dd, #29433b);
   --accent: light-dark(#235543, #a9dbba);
   font: 1rem/1.5 Georgia, 'Times New Roman', serif;
   color: var(--ink);
@@ -31,7 +30,9 @@ button, select, textarea {
 }
 button, select { min-height: 44px; padding: .45rem .75rem; }
 button { cursor: pointer; }
-button:hover, button[aria-pressed=true] { border-color: var(--accent); background: var(--b); }
+button:hover { border-color: var(--accent); }
+button[aria-pressed=true] { border-color: var(--accent); background: var(--selected); }
+.option[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--accent); }
 button:disabled { opacity: .55; cursor: default; }
 button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 a { color: var(--accent); overflow-wrap: anywhere; }
@@ -44,9 +45,6 @@ kbd { font: .75rem ui-monospace, monospace; color: var(--muted); }
 .card img { max-width: 100%; max-height: 50vh; object-fit: contain; display: block; margin-block: .6rem; }
 .choices { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem; margin-block: .75rem; }
 .option { text-align: start; font: 700 clamp(.96rem, 2.8vw, 1.17rem)/1.25 Georgia, serif; min-height: 4rem; }
-.option-a { background: var(--a); }
-.option-b { background: var(--b); }
-.option kbd { display: block; margin-top: .45rem; }
 summary { cursor: pointer; padding: .45rem 0; }
 pre { overflow: auto; }
 .history-entry { margin-block: .55rem; padding-block: .6rem; }

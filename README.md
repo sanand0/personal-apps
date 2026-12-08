@@ -20,7 +20,7 @@ Deployment seeds the file from [home/index.html](home/index.html) only when it i
 
 ## Swipe
 
-Use the option buttons or swipe across the question. The arrow keys choose A or B, `=` picks Equal, `S` skips, `C` opens the comment field, and `U` undoes your last recorded action on this browser. Use the normal keyboard dictation feature in the comment field. History lets you revise votes and comments and inspect simultaneous answers. Open the app online once and wait for the deck to sync before going offline. Use your browser’s install or home-screen control.
+Swipe right or press Right for the next decision. Swipe left or press Left to go back. Click a choice or Equal to save it and stay on the card. Turn on **Pending** to browse unanswered cards. Your current card stays in place as the starting point when you change the filter. **Undecide** clears the current choice, and **Archive** (A) removes that revision from browsing. History lets you change answers and comments, undecide, and archive or unarchive. Use C to comment and U to undo your last recorded action on this browser. Open the app online and wait for the deck to sync before going offline.
 
 ### Private data
 
@@ -36,17 +36,15 @@ Use the option buttons or swipe across the question. The arrow keys choose A or 
 
 The deck requires `id`, `question`, `a`, and `b`. IDs use letters, digits, hyphens and underscores. The server computes `rev` from the question, options, context, reveal, sources and attachment contents. Use the same ID when revising the same underlying question. File ordering, category and tags can change without resetting a prior answer. Markdown formatting renders as DOM nodes, raw HTML stays text, and images use local attachments. Use a final newline and atomically replace the file from a validated temporary sibling.
 
-Each event has `id`, `device`, `op`, `seen` (the client's last server cursor), `time` with timezone, `card`, `rev`, `question`, and `snapshot` (the card as answered). The server adds `seq` and `accepted`. A vote adds `option` (stable slots `a`, `b` or `equal`) and `answer` text. A comment adds `comment` (empty clears it). Undo adds the original event’s ID as `target`. Skip needs no additional field.
+Each event has `id`, `device`, `op`, `seen` (the client's last server cursor), `time` with timezone, `card`, `rev`, `question`, and `snapshot` (the card as answered). The server adds `seq` and `accepted`. A vote adds `option` (stable slots `a`, `b` or `equal`) and `answer` text. A comment adds `comment` (empty clears it). Undo adds the original event’s ID as `target`. Archive, unarchive, and undecide apply to the recorded card revision. Older skip events remain readable.
 
 ```jsonl
 {"id":"evt-001","device":"phone","op":"vote","seen":0,"time":"2026-12-08T09:42:00+08:00","card":"example","rev":"17ccce21061fba737e35b721","question":"Which version?","snapshot":{"id":"example","question":"Which version?","a":"Draft A","b":"Draft B","rev":"17ccce21061fba737e35b721"},"option":"b","answer":"Draft B","seq":1,"accepted":"2026-12-08T01:42:02+00:00"}
 ```
 
-Plutonium is the sole event writer. It verifies event IDs, flushes the journal before acknowledgment, and rebuilds the cursor from the log after a restart. Other devices and agents can read the log. Edits use IndexedDB first, then sync in sequence with an idempotent outbox. Concurrent votes and comments on the same revision remain visible in History. A subsequent edit that has seen those events resolves the current view while the journal keeps every action. Skip moves a card to the end by event order. Targeted undo restores the previous projection without altering someone else’s event.
+Plutonium is the sole event writer. It verifies event IDs, flushes the journal before acknowledgment, and rebuilds the cursor from the log after a restart. Other devices and agents can read the log. Edits use IndexedDB first, then sync in sequence with an idempotent outbox. Concurrent votes and comments on the same revision remain visible in History. A subsequent edit that has seen those events resolves the current view while the journal keeps every action. Archiving and unarchiving follow server event order. Undecide clears votes it has seen and preserves concurrent unseen choices. Targeted undo restores the previous projection without altering someone else’s event.
 
 With a bad deck or a Dropbox conflicted copy, Swipe serves its last validated deck and shows a warning. Resolve the conflict by merging both pending versions in a text editor. Work on one machine at a time when possible. The server stops accepting decisions if it finds a decision journal conflict or a complete corrupt record. It quarantines only an unterminated final record in the newest journal to a `*.partial` file. Preserve evidence before repairing a journal. Dropbox and the browser manage different copies, so persistent browser storage is best effort and browsers may evict offline copies.
-
-For the next deck, open [prompts.md](prompts.md#prepare-tomorrows-swipe-deck) and ask an agent to **run “Prepare tomorrow’s Swipe deck” now**. The prompt reads recent work, retains useful unanswered cards, learns from interactions, and updates the private Dropbox file. It has no automation schedule.
 
 ## Chats
 
@@ -115,7 +113,7 @@ just smoke
 
 This restores the prior task, configuration and live release from that backup. The first install keeps the previous deployment in `C:\code\ai-chat-viewer.live`. Rollback preserves writes to the existing SQLite DB and Swipe journal. If the database itself needs recovery, stop `AIChatViewer`, move the current `state.sqlite`, `state.sqlite-wal` and `state.sqlite-shm` to a recovery folder together, copy the backup’s integrity-checked `state.sqlite` into the original DB location, then restart the task. Restoring that snapshot discards Chats writes after its backup time.
 
-A rollback to before the launcher removes the launcher’s port-443 root mount. It preserves the direct file mount, unrelated Serve mounts, and Tailrun on port 10000. The complete previous local Serve snapshot is in `serve-status.json`; the separate `serve-services.json` export covers named Tailscale services. Tailrun stays isolated during rollback.
+A rollback to before the launcher removes the launcher’s port-443 root mount. It preserves the direct file mount, unrelated Serve mounts, and Tailrun on port 10000. The complete previous local Serve snapshot is in `serve-status.json`; the separate `serve-services.json` export covers named Tailscale services. Tailrun stays isolated during rollback. Swipe releases from before archive and undecide require the current server code to replay a journal containing those operations. Use the original Chats-only snapshot if you need to roll back Chats independently of Swipe data.
 
 ## Security
 

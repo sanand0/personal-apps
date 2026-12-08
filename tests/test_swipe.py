@@ -76,6 +76,17 @@ class SwipeTest(unittest.TestCase):
         self.assertEqual({event['answer'] for event in result['events']}, {'First', 'Second'})
         self.assertEqual({event['rev'] for event in result['events']}, {self.card['rev']})
 
+    def test_archive_unarchive_and_undecide_survive_restart(self):
+        operations = [self.event(), self.event('archive', op='archive'),
+                      self.event('restore', op='unarchive'), self.event('clear', op='undecide'),
+                      self.event('undo-clear', op='undo', target='clear')]
+        reply = self.store.sync(0, operations)
+        self.assertEqual([row['op'] for row in reply['events']],
+                         ['vote', 'archive', 'unarchive', 'undecide', 'undo'])
+        restarted = SwipeStore(self.root, self.cache)
+        self.assertEqual(restarted.sync(5, operations)['ack'], [event['id'] for event in operations])
+        self.assertEqual(restarted.sync(0)['events'], reply['events'])
+
     def test_interrupted_tail_and_corrupt_complete_line(self):
         self.store.sync(0, [self.event()])
         path, = self.root.glob('decisions-*.jsonl')
