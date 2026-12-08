@@ -204,7 +204,7 @@ class SwipeStore:
                         stream.flush()
                         os.fsync(stream.fileno())
                     with path.open('r+b') as stream:
-                        stat = os.fstat(stream.fileno())
+                        stat = path.stat()
                         if state[path] != signature(stat):
                             raise JournalError(f'{path.name} changed while reading')
                         stream.truncate(end)
@@ -325,7 +325,7 @@ class SwipeStore:
                 self.root.mkdir(parents=True, exist_ok=True)
                 previous = self.file_state.get(path)
                 with path.open('ab' if previous else 'xb') as stream:
-                    if previous and signature(os.fstat(stream.fileno())) != previous:
+                    if previous and signature(path.stat()) != previous:
                         raise JournalError(f'{path.name} changed before writing; retry')
                     self.dirty_log = path
                     self.journal_ready = False
