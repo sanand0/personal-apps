@@ -4,7 +4,7 @@ export const empty = () => ({ cards: [], events: [], pending: [], cursor: 0, dev
 
 export function project(state) {
   const events = [...state.events, ...state.pending];
-  const undone = new Set(events.filter((event) => event.op === 'undo').map((event) => event.target));
+  const undone = new Set(events.filter((event) => event.op === 'undo' && !event.orphaned).map((event) => event.target));
   const byCard = new Map();
   let undo;
   for (const [position, event] of events.entries()) {

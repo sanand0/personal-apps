@@ -87,6 +87,48 @@ class SwipeTest(unittest.TestCase):
         self.assertEqual(restarted.sync(5, operations)['ack'], [event['id'] for event in operations])
         self.assertEqual(restarted.sync(0)['events'], reply['events'])
 
+    def test_deleting_middle_row_resets_same_cursor_without_renumbering(self):
+        old = self.store.sync(0, [self.event('keep-1'), self.event('delete'), self.event('keep-3')])
+        path, = self.root.glob('decisions-*.jsonl')
+        kept = [old['events'][0], old['events'][2]]
+        path.write_bytes(b''.join(encoded(row) + b'\n' for row in kept))
+        offline = self.event('offline', device='laptop', seen=3, basis=old['head'])
+        reset = self.store.sync(old['cursor'], [offline], head=old['head'])
+        self.assertTrue(reset['reset'])
+        self.assertEqual(reset['events'][:2], kept)
+        self.assertEqual([row['seq'] for row in reset['events']], [1, 3, 4])
+        self.assertEqual(reset['events'][-1]['seen'], 0)
+        self.assertEqual(reset['ack'], ['offline'])
+        reopened = SwipeStore(self.root, self.cache)
+        retry = reopened.sync(reset['cursor'], [offline], head=reset['head'])
+        self.assertEqual(retry['events'], [])
+        self.assertEqual(retry['ack'], ['offline'])
+        self.assertFalse(retry['reset'])
+
+    def test_clear_and_refill_with_same_sequence_and_missing_undo_target(self):
+        old = self.store.sync(0, [self.event('cleared')])
+        path, = self.root.glob('decisions-*.jsonl')
+        path.write_bytes(b'')
+        self.assertTrue(self.store.sync(1)['reset'])
+        self.assertEqual(self.store.sync(1, head=old['head'])['cursor'], 0)
+        self.store.sync(0, [self.event('replacement', device='laptop')])
+        undo = self.event('offline-undo', seen=1, basis=old['head'], op='undo', target='cleared')
+        reset = self.store.sync(1, [undo], head=old['head'])
+        self.assertTrue(reset['reset'])
+        self.assertEqual([row['id'] for row in reset['events']], ['replacement', 'offline-undo'])
+        self.assertTrue(reset['events'][-1]['orphaned'])
+        self.assertEqual(reset['ack'], ['offline-undo'])
+
+    def test_valid_last_line_without_newline_is_kept(self):
+        old = self.store.sync(0, [self.event('keep')])
+        path, = self.root.glob('decisions-*.jsonl')
+        path.write_bytes(path.read_bytes().rstrip(b'\n'))
+        reply = self.store.sync(old['cursor'], [self.event('next')], head=old['head'])
+        self.assertFalse(reply['reset'])
+        self.assertEqual(len(path.read_bytes().splitlines()), 2)
+        self.assertEqual(self.store.sync(0)['events'][0]['id'], 'keep')
+        self.assertFalse(list(self.root.glob('*.partial')))
+
     def test_interrupted_tail_and_corrupt_complete_line(self):
         self.store.sync(0, [self.event()])
         path, = self.root.glob('decisions-*.jsonl')

@@ -206,7 +206,7 @@ function render() {
   $('undo').disabled = busy || !view.undo;
   $('sync').disabled = syncing;
   // Leave open details, focused inputs and scroll position intact during routine syncs.
-  const nextKey = JSON.stringify([page, category, state.etag, state.events.at(-1)?.id,
+  const nextKey = JSON.stringify([page, category, state.etag, state.head, state.events.at(-1)?.id,
     state.pending.map((event) => event.id), active && cardKey(active), pendingOnly]);
   if (nextKey === contentKey) return;
   contentKey = nextKey;
@@ -227,7 +227,7 @@ async function act(card, op, fields = {}) {
   try {
     state = await db((latest) => {
       const event = { ...fields, id: crypto.randomUUID(), device: latest.device,
-        seen: latest.cursor, op, snapshot: card, rev: card.rev, time: new Date().toISOString() };
+        seen: latest.cursor, basis: latest.head, op, snapshot: card, rev: card.rev, time: new Date().toISOString() };
       if (op === 'vote') event.answer = fields.option === 'equal' ? 'Equal' : card[fields.option];
       return { ...latest, pending: [...latest.pending, event] };
     });

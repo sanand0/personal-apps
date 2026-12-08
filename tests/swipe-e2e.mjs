@@ -139,6 +139,34 @@ try {
   assert.equal(await laptop.evaluate("document.body.innerText.includes('Offline comment')"), false);
   await action(laptop, 'Undecide', '.history-entry[open]:has(summary):has(.option[aria-pressed=true])');
   await laptop.wait("document.body.innerText.includes('Undecided') && !document.body.innerText.includes('Concurrent edits')", 'undecide in history');
+  if (process.env.RESET_TEST_FILE) {
+    assert.equal(new URL(base).hostname, '127.0.0.1', 'Only reset a local fixture');
+    const { writeFileSync, renameSync } = await import('node:fs');
+    const path = process.env.RESET_TEST_FILE;
+    await laptop.wait("document.querySelector('#status').textContent.includes('Synced')", 'last action acknowledged');
+    await phone.wait("document.querySelector('#status').textContent.includes('Synced')", 'phone has no earlier queued votes');
+    // CDP's offline setting applies to the page. Background Sync can still reach the server.
+    await phone.evaluate("if (typeof SyncManager !== 'undefined') SyncManager.prototype.register = async () => undefined");
+    await phone.offline(true);
+    await key(phone, 'ArrowRight');
+    await question(phone, 'Second choice?');
+    await phone.click('.option:first-child');
+    await selected(phone, 'Gamma');
+    await phone.wait("import('/swipe/sync.js').then(m=>m.db()).then(s=>s.pending.some(e=>e.answer==='Gamma' && !e.acked))",
+      'vote held in the offline outbox');
+
+    writeFileSync(path + '.reset-test', '');
+    renameSync(path + '.reset-test', path);
+    await laptop.click('#sync');
+    await laptop.wait("!document.querySelector('.history-entry')", 'cleared journal replaces synchronized history');
+    await phone.offline(false);
+    await phone.evaluate("window.dispatchEvent(new Event('online'))");
+    await phone.wait("fetch('/swipe/api/events').then(r=>r.json()).then(result=>result.events.some(e=>e.answer==='Gamma'))",
+      'offline choice uploaded after reset');
+    const reply = await (await fetch(base + '/swipe/api/events')).json();
+    assert.deepEqual(reply.events.map((event) => event.answer), ['Gamma']);
+    console.log('Journal reset rebuilt History and kept only the previously unsent choice');
+  }
   await Promise.all([laptop.close(), phone.close()]);
   console.log('Swipe Edge E2E passed: browse by swipe/arrow, highlight/revise, Pending boundaries, archive/unarchive, undecide, offline reload and concurrent sync');
 } finally {

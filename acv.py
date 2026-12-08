@@ -671,7 +671,8 @@ def make_handler(svc: Service):
                         return self.send(304, headers={'ETag': tag, 'Cache-Control': 'no-store'})
                     return self.json(deck, headers={'ETag': tag})
                 if path == '/swipe/api/events':
-                    return self.json(svc.swipe.sync(int(query.get('since', ['0'])[0]), batch))
+                    return self.json(svc.swipe.sync(int(query.get('since', ['0'])[0]), batch,
+                                                    query.get('head', [None])[0]))
                 if path.startswith('/swipe/api/media/'):
                     revision, _, name = path.removeprefix('/swipe/api/media/').partition('/')
                     body, kind = svc.swipe.media(unquote(name), revision)

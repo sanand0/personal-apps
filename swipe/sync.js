@@ -38,18 +38,21 @@ async function updateEvents() {
   for (let page = 0; page < 80; page++) {
     const state = await db();
     const outgoing = state.pending.filter((event) => !event.acked).slice(0, 25);
-    const url = `${api}events?since=${state.cursor}`;
+    const head = state.head ?? (state.cursor ? 'unknown' : '');
+    const url = `${api}events?since=${state.cursor}&head=${encodeURIComponent(head)}`;
     const response = await request(url, outgoing.length ? {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ events: outgoing }),
     } : {});
     const update = await response.json();
     await db((latest) => {
-      const rows = update.events.filter((row) => row.seq > latest.cursor);
+      // Other tabs and the service worker can complete sync while this request is in flight.
+      if (latest.cursor !== state.cursor || latest.head !== state.head) return latest;
       const arrived = new Set(update.events.map((event) => event.id));
       const acks = new Set(update.ack);
-      return { ...latest, cursor: Math.max(latest.cursor, update.cursor), events: [...latest.events, ...rows],
-        pending: latest.pending.filter((event) => !arrived.has(event.id))
+      const events = update.reset ? update.events : [...latest.events, ...update.events];
+      return { ...latest, cursor: update.cursor, head: update.head, events,
+        pending: latest.pending.filter((event) => !arrived.has(event.id) && !(update.reset && event.acked))
           .map((event) => acks.has(event.id) ? { ...event, acked: true } : event) };
     });
     if (!update.more && outgoing.length < 25) return;
