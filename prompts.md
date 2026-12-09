@@ -1,5 +1,29 @@
 # Prompts
 
+## Improve usability, 09 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort medium
+-->
+
+- Could the UI - at least the desktop one - reduce the space on top? There's a nav bar, then "Cards | History | All categories" and then "Pending | Last hour ...". Three rows. Could these be two rows? Certainly on desktop, maybe on mobile? "Synced now" could be an icon. Cards / History could collapse into icons.
+- The .category could be a bit more prominent. It's more important than I realized.
+- Hyperlinks like `https://plutonium.tail87dc61.ts.net:8443/swipe/~/Documents/claude/Review%20model%20response%20prompt%20fragment.md` should actually be `https://plutonium.tail87dc61.ts.net/~/Documents/claude/Review%20model%20response%20prompt%20fragment.md`, i.e. relative to `/` instead of `.`.
+- If they are hyperlinks /chat/ can deal with, like the link above, convert them into /chat/... links - and if it'll be easier to do this via a mechanism in /chat/ that accepts the filename instead of the session ID, feel free. Or in any other way - whatever is minimal, elegant, resource-light and code-light.
+- If they are Markdown / JSON / JSONL / YAML / similar files, render them with syntax highlighting in a popup or new window. This might require some CORS magic, or maybe just a static HTML file served by Taildrive somewhere on Plutonium... think about what's needed and the best way of doing this safely.
+  - If they have line numbers, e.g. `#L20` or `#L1-L10`, highlight those lines in the popup or new window.
+
+--- <!-- steering -->
+
+`ssh plutonium` works, if you need it.
+
+---
+
+On mobile, portrait view, I can't see the full question and the option or the comment. That's OK, but right now, the question and the option left - right, and I can see even less of them than I could if they were one below the other. Maybe one line for each? Or even allow the question and option in full? Category and question could be in the same line.
+
+<!-- claude --resume abf26978-1a1a-4775-a249-9d27f0ad1143 -->
+
 ## Improve overall UI, 08 Dec 2026
 
 <!--

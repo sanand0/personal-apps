@@ -198,6 +198,14 @@ class Http(unittest.TestCase):
         self.assertEqual((status, headers['Content-Type']), (200, 'font/woff2'))
         self.assertEqual(self.req('GET', '/shared/theme.css', headers=home)[0], 200)
         self.assertEqual(self.req('GET', '/shared/theme.js', headers=home)[0], 200)
+        # The file viewer lives beside the /~/ mount, so it can fetch those files without CORS.
+        status, headers, body = self.req('GET', '/view?f=/~/notes.md', headers=home)
+        self.assertEqual((status, headers['Content-Type']), (200, 'text/html; charset=utf-8'))
+        self.assertIn("connect-src 'self'", headers['Content-Security-Policy'])
+        self.assertIn(b'/view.js', body)
+        self.assertEqual(self.req('GET', '/view.js', headers=home)[0], 200)
+        self.assertEqual(self.req('GET', '/view.css', headers=home)[0], 200)
+        self.assertEqual(self.req('GET', '/view')[0], 404)  # not on the apps' origin
         for path in ('/shared/idb.js', '/shared/fonts/../idb.js', '/chats/app.js', '/home/index.html'):
             self.assertIn(self.req('GET', path, headers=home)[0], (302, 404), path)
         for path, target in [

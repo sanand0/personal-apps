@@ -17,22 +17,20 @@
 <body>
   <header>
     <h1>Swipe</h1>
+    <div class="views" role="group" aria-label="View">
+      <button id="queue-tab" type="button" title="Cards" aria-label="Cards"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><rect x="3" y="1.75" width="10" height="12.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+      <button id="history-tab" type="button" title="History" aria-label="History"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path d="M2 3.5h12M2 8h12M2 12.5h8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+    </div>
+    <label class="pick"><span class="sr-only">Category</span><select id="category"></select></label>
     <button type="button" id="sync-status" class="quiet" title="Sync now"></button>
     <button type="button" id="theme" class="quiet" title="Theme" aria-label="Theme">◐</button>
     <a id="home-link" class="quiet" href="/" title="All apps" aria-label="All apps"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M1 1h6v6H1zm8 0h6v6H9zM1 9h6v6H1zm8 0h6v6H9z"/></svg></a>
   </header>
-  <nav aria-label="Swipe views">
-    <div class="views">
-      <button id="queue-tab" type="button">Cards</button>
-      <button id="history-tab" type="button">History</button>
-      <label><span class="sr-only">Category</span><select id="category"></select></label>
-    </div>
-    <div class="filters" role="group" aria-label="Show">
-      <button type="button" data-filter="pending">Pending <b></b></button>
-      <button type="button" data-filter="recent">Last hour <b></b></button>
-      <button type="button" data-filter="flagged">Flagged <b></b></button>
-      <button type="button" data-filter="all">All <b></b></button>
-    </div>
+  <nav class="filters" role="group" aria-label="Show">
+    <button type="button" data-filter="pending">Pending <b></b></button>
+    <button type="button" data-filter="recent">Last hour <b></b></button>
+    <button type="button" data-filter="flagged">Flagged <b></b></button>
+    <button type="button" data-filter="all">All <b></b></button>
   </nav>
   <p id="warning" role="alert" hidden></p>
   <main id="content" aria-label="Decisions" aria-live="polite">

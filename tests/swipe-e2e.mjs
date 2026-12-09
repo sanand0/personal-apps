@@ -68,7 +68,7 @@ try {
   const toast = (device, text) => device.wait("document.querySelector('#toast span').textContent === " + JSON.stringify(text), text);
   const count = (device, filter) => device.evaluate(`+document.querySelector('[data-filter=${filter}] b').textContent`);
   const outbox = (device) => device.evaluate("import('/swipe/sync.js').then(m=>m.db()).then(s=>s.pending.filter(e=>!e.acked).length)");
-  const synced = (device, label) => device.wait("/Synced/.test(document.querySelector('#sync-status').textContent)", label);
+  const synced = (device, label) => device.wait("/Synced/.test(document.querySelector('#sync-status').ariaLabel)", label);
 
   // Layout: no sideways scroll, context visible without a click, unselected options look alike.
   assert.equal(await phone.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), true);
@@ -178,7 +178,7 @@ try {
   await laptop.click('#sync-status');
   await laptop.wait("document.querySelectorAll('.history .row').length === 2", 'both devices in history');
   // The latest choice wins across devices; the earlier one stays in the record.
-  await laptop.wait("[...document.querySelectorAll('.history .row')].some(e=>e.querySelector('.question').textContent==='First choice?' && e.querySelector('.answer').textContent==='Alpha' && e.textContent.includes('Beta → Alpha'))", 'latest wins, change recorded');
+  await laptop.wait("[...document.querySelectorAll('.history .row')].some(e=>e.querySelector('.question').textContent.endsWith('First choice?') && e.querySelector('.answer').textContent==='Alpha' && e.textContent.includes('Beta → Alpha'))", 'latest wins, change recorded');
   await phone.click('#sync-status');
   await question(phone, 'First choice?');
   await selected(phone, 'Alpha');

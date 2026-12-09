@@ -7,19 +7,36 @@ export function element(tag, text, className) {
   return node;
 }
 
-export function reference(label, href) {
-  const node = element('span', label);
+// Deck links are written from Plutonium's point of view: relative paths start at the launcher's root,
+// where Tailscale Serve mounts the home directory at /~/ (not at /swipe/, on the apps' :8443 origin).
+export const home = location.protocol === 'https:' ? `https://${location.hostname}/` : `${location.origin}/`;
+const CHATS = /^\/~\/Documents\/(chatgpt|claude)\/([^/]+\.md)$/;
+const TEXT = /\.(md|markdown|jsonl?|ndjson|ya?ml|toml|txt|csv|tsv|log|ini|py|m?js|ts|sh|ps1|css|sql|xml)$/i;
+
+// A home-directory file opens where it reads best: a chat transcript in Chats, other text in the
+// launcher's viewer (same origin as /~/, so it can fetch the file), anything else as is.
+export function resolve(href) {
   try {
-    const url = new URL(href, location.href);
-    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return node;
-    const link = element('a', label);
-    link.href = url.href;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    return link;
+    const url = new URL(href, home);
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return;
+    if (url.hostname !== location.hostname || !url.pathname.startsWith('/~/')) return url;
+    const chat = CHATS.exec(url.pathname);
+    if (chat) return new URL(`/chats/#/f/${chat[1]}/${chat[2]}`, location.origin);
+    if (TEXT.test(url.pathname)) return new URL(`view?f=${encodeURIComponent(url.pathname)}${url.hash}`, home);
+    return url;
   } catch {
-    return node;
+    return undefined;
   }
+}
+
+export function reference(label, href) {
+  const url = resolve(href);
+  if (!url) return element('span', label);
+  const link = element('a', label);
+  link.href = url.href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
 }
 
 export function markdown(text) {

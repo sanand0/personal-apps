@@ -5,8 +5,19 @@ body {
   max-width: 50rem; margin: auto;
   padding: .6rem clamp(.7rem, 4vw, 2.5rem) calc(5.5rem + env(safe-area-inset-bottom));
 }
-header { display: flex; align-items: center; gap: .6rem; border-bottom: 1px solid var(--line); padding-bottom: .35rem; }
-header h1 { margin: 0 auto 0 0; font-size: 1.6rem; letter-spacing: -.04em; }
+/* Two rows: views, category and status in the header; filter chips below. */
+header { display: flex; align-items: center; gap: .5rem; }
+header h1 { margin: 0 .2rem 0 0; font-size: 1.6rem; letter-spacing: -.04em; }
+.views { display: flex; }
+.views button { min-width: 44px; padding: .4rem .6rem; display: grid; place-items: center; color: var(--muted); }
+.views button:first-child { border-radius: .55rem 0 0 .55rem; }
+.views button:last-child { border-radius: 0 .55rem .55rem 0; margin-left: -1px; }
+.views button[aria-pressed=true] { color: var(--ink); position: relative; }
+.pick { margin-right: auto; min-width: 0; display: flex; }
+@media (max-width: 30rem) {
+  header { gap: .35rem; }
+  header h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 #home-link { display: grid; place-items: center; min-width: 36px; min-height: 36px; }
 .quiet, nav, select, button, #warning, #toast, #keys, .meta, .sources, .trail, .when, textarea { font-family: var(--sans); }
 a { color: var(--accent); overflow-wrap: anywhere; }
@@ -24,13 +35,15 @@ button[aria-pressed=true] { border: 2px solid var(--accent); background: var(--s
 .quiet { border: 0; background: none; min-height: 36px; padding: .2rem .4rem; color: var(--muted); font-size: .8rem; }
 .quiet:hover { color: var(--ink); }
 #theme { font-size: 1.1rem; }
-#sync-status::before { content: '●'; margin-right: .3rem; color: var(--accent); }
+/* A dot: green when synced, accent with a count while waiting, hollow when offline. Details in its tooltip. */
+#sync-status { min-width: 32px; font-variant-numeric: tabular-nums; }
+#sync-status::before { content: '●'; color: var(--ok); }
 #sync-status.waiting::before { color: var(--accent); }
+#sync-status.offline::before { content: '○'; color: var(--muted); }
+#sync-status:not(:empty)::before { margin-right: .25rem; }
 
-nav { margin: .6rem 0; display: grid; gap: .45rem; }
-.views, .filters { display: flex; gap: .4rem; align-items: center; }
-.views label { margin-left: auto; min-width: 0; }
-select { max-width: 46vw; }
+.filters { margin: .5rem 0 .6rem; display: flex; gap: .4rem; align-items: center; }
+select { width: 100%; max-width: 18rem; text-overflow: ellipsis; }
 .filters button { flex: 1 1 0; min-width: 0; padding-inline: .3rem; font-size: .85rem; white-space: nowrap; }
 .filters b { font-weight: 400; color: var(--muted); }
 .filters [aria-pressed=true] b { color: inherit; font-weight: 700; }
@@ -50,7 +63,11 @@ select { max-width: 46vw; }
 .card.armed::before, #action-bar .armed { color: var(--bg); background: var(--accent); border-color: var(--accent); }
 .card .context, .card textarea { user-select: text; -webkit-user-select: text; }
 .meta { display: flex; align-items: center; gap: .5rem; font-size: .82rem; color: var(--muted); }
-.meta .category { color: var(--accent); font-weight: 700; margin-right: auto; }
+.meta .category { margin-right: auto; font: 700 .95rem/1.2 var(--sans); color: var(--accent); background: var(--selected);
+  padding: .25rem .75rem; border-radius: 2rem; }
+.meta .category:empty { display: none; }
+.meta .category:empty + span { margin-right: auto; }
+.history .category { font: 700 .78rem/1 var(--sans); color: var(--accent); background: var(--selected); padding: .15rem .5rem; border-radius: 2rem; vertical-align: .1em; }
 .flag { min-height: 40px; padding: .2rem .6rem; font-size: .82rem; color: var(--muted); }
 .flag[aria-pressed=true] { color: var(--accent); border-color: var(--accent); background: var(--surface); }
 .skip[aria-pressed=true] { color: var(--ink); border-color: var(--muted); border-style: dashed; background: var(--bg); }
@@ -101,14 +118,20 @@ textarea::placeholder { color: var(--muted); }
 .history button.row:hover { border-color: var(--line); }
 .history .row[data-status=decided] { background: var(--done); }
 .history .row[data-status=skipped] { background: var(--bg); border-style: dashed; }
-.history .question { font: 600 .98rem/1.3 var(--serif); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.history .answer { font: 600 .85rem/1.3 var(--sans); max-width: 12rem; text-align: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history .question { font: 600 .98rem/1.35 var(--serif); }
+.history .answer { font: 600 .85rem/1.3 var(--sans); max-width: 16rem; text-align: end; }
+/* Phones: one column, so the question and answer each get the full width. */
+@media (max-width: 40rem) {
+  .history .row { grid-template-columns: 1fr; }
+  .history .answer { max-width: none; text-align: start; }
+}
 .history [data-status=decided] .answer { color: var(--ok); }
 .history :is([data-status=skipped], [data-status=pending]) .answer { color: var(--muted); font-weight: 400; }
 .history .when, .history .comment { grid-column: 1 / -1; font: .78rem var(--sans); color: var(--muted); }
-.history .comment { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history .comment { color: var(--ink); white-space: pre-wrap; }
 .history .comment::before { content: '“'; color: var(--muted); }
 .history .comment::after { content: '”'; color: var(--muted); }
+.history .when { order: 1; } /* last: the comment is content, the time and trail are metadata */
 .history [data-flagged] .when { color: var(--accent); }
 .empty { padding: 1rem; color: var(--muted); }
 .empty p { margin: 0 0 .8rem; }

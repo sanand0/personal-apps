@@ -256,6 +256,8 @@ async function refreshIndex() {
     // A new device with nothing cached shouldn't wait for the next minute's poll (e.g. server just restarted).
     if (!S.entries.length) setTimeout(refreshIndex, 3000);
   }
+  indexChecked = true;
+  if (location.hash.startsWith('#/f/')) route();
   renderStatus();
 }
 async function refreshFull() {
@@ -1547,11 +1549,22 @@ function stepChat(/** @type {number} */ dir) {
 }
 
 // ------------------------------------------------------------------ routing
+let indexChecked = false; // whether this page has asked the server for the index yet
 const routeId = () => decodeURIComponent(/^#\/c\/([^?]+)/.exec(location.hash)?.[1] ?? '');
 function route() {
   const hash = location.hash || '#/';
   const params = new URLSearchParams(hash.split('?')[1] ?? '');
   hidePill();
+  // #/f/<source>/<file>: a chat named by its file (links from Swipe cards). Resolved once the index has it.
+  const file = /^#\/f\/([^/?]+)\/([^?]+)/.exec(hash);
+  if (file) {
+    const [source, name] = [file[1], file[2]].map(decodeURIComponent);
+    const e = S.entries.find((x) => x.source === source && x.file === name);
+    if (e) history.replaceState(null, '', `#/c/${encodeURIComponent(e.id)}`);
+    else if (indexChecked || !navigator.onLine) history.replaceState(null, '', `#/?q=${encodeURIComponent(name.replace(/\.md$/, ''))}`);
+    else return; // a chat newer than the cached index: refreshIndex() routes again once it has checked
+    return route();
+  }
   if (hash.startsWith('#/c/')) {
     S.route = 'conv';
     document.body.classList.remove('lib-open');

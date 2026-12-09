@@ -1,0 +1,22 @@
+/* A read-only source view of a file under /~/, with line numbers and highlighted #L lines. */
+:root { color: var(--ink); background: var(--bg); font: .95rem/1.5 var(--sans); }
+body { margin: 0; }
+header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: .8rem;
+  padding: .5rem 1rem; background: var(--bg); border-bottom: 1px solid var(--line); }
+h1 { margin: 0 auto 0 0; font-size: 1rem; overflow-wrap: anywhere; }
+a { color: var(--accent); }
+button { font: inherit; color: var(--muted); background: none; border: 0; min-width: 36px; min-height: 36px; cursor: pointer; }
+#status { margin: 1rem; color: var(--muted); }
+#status:empty { display: none; }
+pre { margin: 0; padding: .5rem 0 40vh; font: .85rem/1.55 var(--mono); font-variant-ligatures: none; }
+.line { display: grid; grid-template-columns: 4.5em 1fr; scroll-margin-top: 4rem; }
+.line > a { color: var(--muted); text-align: end; padding-right: 1em; text-decoration: none; user-select: none; opacity: .7; }
+.line > a:hover { opacity: 1; }
+.line > span { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 1rem; min-height: 1lh; }
+.line.hit { background: var(--selected); box-shadow: inset 3px 0 var(--accent); }
+.key, .head { color: var(--accent); font-weight: 600; }
+.str, .link { color: var(--ok); }
+.num, .lit, .list { color: light-dark(#7a4ab0, #c49bf2); }
+.com, .quote, .fence { color: var(--muted); }
+.code { background: var(--sunk, transparent); }
+.em { font-weight: 700; }

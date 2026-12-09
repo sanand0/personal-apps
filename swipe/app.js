@@ -1,6 +1,6 @@
 import { FILTERS, browse, cardKey, empty, nextPending, project } from './model.js';
 import { db, mediaUrl, sync } from './sync.js';
-import { element, markdown, reference } from './markdown.js';
+import { element, home, markdown, reference } from './markdown.js';
 
 const $ = (id) => document.getElementById(id);
 const content = $('content');
@@ -63,7 +63,10 @@ const toggleSkip = (card, entry) => act(card, entry?.skipped ? 'undecide' : 'ski
 
 function sourceLabel(href) {
   try {
-    const url = new URL(href);
+    const url = new URL(href, home);
+    // A home-directory file is named by its file name (and line anchor).
+    if (url.hostname === location.hostname && url.pathname.startsWith('/~/'))
+      return decodeURIComponent(url.pathname.split('/').pop()) + url.hash;
     if (url.hostname.endsWith('chatgpt.com')) return 'ChatGPT conversation';
     const text = url.hostname.replace(/^www\./, '') + url.pathname.replace(/\/$/, '');
     return text.length > 42 ? text.slice(0, 40) + '…' : text;
@@ -276,9 +279,12 @@ function historyRow(entry) {
   }
   const trail = entry.choices.length > 1 ? entry.choices.map(answer).join(' → ') : '';
   const replaced = !current && (state.cards.some((card) => card.id === entry.snapshot.id) ? 'Earlier version' : 'No longer in the deck');
-  row.append(element('span', entry.snapshot.question, 'question'),
-    element('span', entry.vote?.answer ?? (entry.skipped ? 'Skipped' : 'Undecided'), 'answer'),
-    element('span', [entry.flagged && '⚑', clock(entry.touched), entry.snapshot.category, trail, replaced].filter(Boolean).join(' · '), 'when'));
+  // Category leads the question; question, answer and comment show in full.
+  const question = element('span', undefined, 'question');
+  if (entry.snapshot.category) question.append(element('span', entry.snapshot.category, 'category'), ' ');
+  question.append(entry.snapshot.question);
+  row.append(question, element('span', entry.vote?.answer ?? (entry.skipped ? 'Skipped' : 'Undecided'), 'answer'),
+    element('span', [entry.flagged && '⚑', clock(entry.touched), trail, replaced].filter(Boolean).join(' · '), 'when'));
   if (entry.flagged) row.dataset.flagged = '';
   if (entry.comment) row.append(element('span', entry.comment, 'comment'));
   const item = element('li');
@@ -307,9 +313,12 @@ function syncStatus() {
   const label = waiting ? `${waiting} to sync${syncError ? ' · offline' : ''}`
     : syncError && !state.syncedAt ? 'Offline' : state.syncedAt ? `Synced ${ago < 1 ? 'now' : ago < 60 ? ago + 'm ago' : clock(state.syncedAt)}`
       : 'Connecting…';
-  $('sync-status').textContent = label;
+  // A dot, with the count while actions wait; the words are in its tooltip and label.
+  $('sync-status').textContent = waiting || '';
   $('sync-status').classList.toggle('waiting', !!waiting);
-  $('sync-status').title = syncError ? `${syncError.message} · tap to retry` : 'Sync now';
+  $('sync-status').classList.toggle('offline', !!syncError || !state.syncedAt);
+  $('sync-status').ariaLabel = label;
+  $('sync-status').title = `${label} · ${syncError ? `${syncError.message} · tap to retry` : 'tap to sync now'}`;
   const warning = state.warning || (syncError?.server ? syncError.message : '');
   $('warning').hidden = !warning;
   $('warning').textContent = warning;

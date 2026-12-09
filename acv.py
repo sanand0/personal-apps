@@ -518,6 +518,7 @@ def make_handler(svc: Service):
     # Launcher files on the port-443 origin: its own, plus the shared palette and fonts (nothing else from shared/).
     home_files = {'/': BASE / 'home' / 'index.html', '/home.css': BASE / 'home' / 'style.css',
                   '/home.js': BASE / 'home' / 'app.js', '/icons.svg': BASE / 'home' / 'icons.svg',
+                  '/view': BASE / 'home' / 'view.html', '/view.js': BASE / 'home' / 'view.js', '/view.css': BASE / 'home' / 'view.css',
                   '/shared/theme.css': SHARED / 'theme.css', '/shared/theme.js': SHARED / 'theme.js',
                   **{f'/shared/fonts/{p.name}': p for p in (SHARED / 'fonts').glob('*.woff2')}}
     app_csp = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
