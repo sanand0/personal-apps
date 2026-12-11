@@ -92,11 +92,20 @@ function Restore-App($dir) {
   if ((Split-Path -Parent $dir) -ne $expectedRoot -or -not (Test-Path "$dir\AIChatViewer.xml")) {
     throw 'Specify a deployment backup directory directly under personal-apps.backups'
   }
+  # The live release knows how to move TODO's data back to Dropbox for a release from before it left.
+  $mover = Join-Path $env:TEMP 'personal-apps-move_todo_data.py'
+  if (Test-Path "$live\deploy\move_todo_data.py") { Copy-Item "$live\deploy\move_todo_data.py" $mover -Force }
   Stop-App
   if ((Test-Path "$dir\previous-live") -and (Test-Path $live)) {
     Move-Release $live (Join-Path $dir ("failed-live-" + [guid]::NewGuid().ToString('N')))
   }
   if (Test-Path "$dir\previous-live") { Move-Release "$dir\previous-live" $live }
+  # A release from before TODO's data left Dropbox looks for it there: move it back before that release starts.
+  if ((Test-Path $mover) -and
+      -not (Select-String -LiteralPath "$live\todo_store.py" -Pattern '.local/share/ai-chat-viewer/todo' -SimpleMatch -Quiet)) {
+    & $uv run --script $mover back
+    if ($LASTEXITCODE -ne 0) { throw 'Could not move TODO data back to Dropbox' }
+  }
   Copy-Item "$dir\config.json" $config -Force
   $xml = Get-Content "$dir\AIChatViewer.xml" -Raw
   Register-ScheduledTask -TaskName $task -Xml $xml -Force | Out-Null
@@ -111,9 +120,13 @@ if ($Mode -eq 'Stage') {
   $tmp = Join-Path $env:TEMP ("personal-apps-" + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory "$tmp\swipe" -Force | Out-Null
   [IO.File]::WriteAllText("$tmp\swipe\pending.jsonl", "{`"id`":`"stage`",`"question`":`"Staging?`",`"a`":`"A`",`"b`":`"B`"}`n", $utf8)
+  New-Item -ItemType Directory "$tmp\notes" -Force | Out-Null
+  Copy-Item "$env:USERPROFILE\Dropbox\notes\@todo.md" "$tmp\notes\@todo.md"
   Write-Config "$tmp\stage.json" @{
     host='plutonium'; docs=$tmp; cache="$tmp\cache"; db="$tmp\state.sqlite"; swipe="$tmp\swipe";
     chats_data="$tmp\chats";
+    # TODO stages against a copy of @todo.md and a private journal: never the real file or the shared data folder.
+    todo=@{file="$tmp\notes\@todo.md"; data="$tmp\todo-data"; private="$tmp\todo-private"; writes=$true};
     users=@($login); port=$stagePort; origin="https://$appHost"; home_origin="https://$hostName";
     tailrun_origin="https://${hostName}:10000"
   }
@@ -132,6 +145,22 @@ if ($Mode -eq 'Stage') {
     Probe $stagePort $hostName '/swipe/api/events' 404
     Probe $stagePort $hostName '/~/' 404
     Probe $stagePort "${hostName}:10000" '/chats/api/state' 403
+    Probe $stagePort $appHost '/todo/' 200
+    Probe $stagePort $appHost '/todo/sw.js' 200
+    Probe $stagePort $appHost '/todo/api/state' 200
+    Probe $stagePort $hostName '/todo/api/state' 404
+    # A real Windows write on the copy: add to Inbox, then check the file and the journal.
+    $before = [IO.File]::ReadAllBytes("$tmp\notes\@todo.md").Length
+    $op = @{ops=@(@{id='stage-add'; type='add'; time=(Get-Date).ToString('o'); new=@{text='Staging write check'; section='inbox'}})}
+    [IO.File]::WriteAllText("$tmp\todo-op.json", ($op | ConvertTo-Json -Depth 5 -Compress), $utf8)
+    $result = & curl.exe -fsS --max-time 10 -H "Host: $appHost" -H "Tailscale-User-Login: $login" `
+      -H "Origin: https://$appHost" -H 'Content-Type: application/json' --data-binary "@$tmp\todo-op.json" `
+      "http://127.0.0.1:$stagePort/todo/api/ops"
+    if ($LASTEXITCODE -ne 0 -or ($result | ConvertFrom-Json).results[0].status -ne 'applied') { throw "TODO stage write failed: $result" }
+    $text = [IO.File]::ReadAllText("$tmp\notes\@todo.md")
+    $after = [IO.File]::ReadAllBytes("$tmp\notes\@todo.md").Length
+    if ($text -notmatch 'Staging write check' -or $after -le $before) { throw "TODO stage write did not reach the file ($before -> $after bytes)" }
+    if (-not (Get-ChildItem "$tmp\todo-data" -Filter 'journal-*.jsonl')) { throw 'TODO journal missing' }
     # Verify an actual Windows flush across overwrites, using only the stage data paths.
     $edit = Join-Path $tmp 'chat-edit.json'
     $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -170,9 +199,12 @@ if ($Mode -eq 'Install') {
   # get-config ignores its file argument and prints the config, so capture stdout.
   Run-Tailscale serve get-config --all | Set-Content "$backupDir\serve-services.json" -Encoding UTF8
   & $uv run --script "$staged\deploy\backup_state.py" $db "$backupDir\state.sqlite"
+  $todoFile = "$env:USERPROFILE\Dropbox\notes\@todo.md"
+  if (Test-Path $todoFile) { Copy-Item $todoFile "$backupDir\@todo.md" }
   if ($LASTEXITCODE -ne 0) { throw 'SQLite backup failed' }
   foreach ($key in @{
-    home_origin="https://$hostName"; tailrun_origin="https://${hostName}:10000"; swipe='~/Dropbox/Apps/swipe'
+    home_origin="https://$hostName"; tailrun_origin="https://${hostName}:10000"; swipe='~/Dropbox/Apps/swipe';
+    todo=@{writes=$true}
   }.GetEnumerator()) {
     if (-not $settings.PSObject.Properties[$key.Key]) {
       Add-Member -InputObject $settings -MemberType NoteProperty -Name $key.Key -Value $key.Value
@@ -184,13 +216,20 @@ if ($Mode -eq 'Install') {
     if (Test-Path $live) { Move-Release $live "$backupDir\previous-live" }
     Move-Release $staged $live
     Write-Config $config $settings
+    # TODO's journal, snapshots and results live on Plutonium, not in Dropbox. Moved once, while the server is down.
+    & $uv run --script "$live\deploy\move_todo_data.py" forward
+    if ($LASTEXITCODE -ne 0) { throw 'Could not move TODO data out of Dropbox' }
     $action = New-ScheduledTaskAction -Execute "$live\deploy\serve.cmd" -WorkingDirectory $live
     Set-ScheduledTask -TaskName $task -Action $action | Out-Null
     Start-ScheduledTask -TaskName $task
     Wait-App $port
     Probe $port $appHost '/swipe/api/deck' 200
+    Probe $port $appHost '/todo/api/state' 200
     Probe $port $hostName '/' 200
     Write-Host 'Application installed.'
+    # Keep the newest five rollback points; older releases predate journal changes they cannot replay anyway.
+    Get-ChildItem $backups -Directory | Sort-Object Name -Descending | Select-Object -Skip 5 |
+      ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
   } catch {
     Write-Warning "Install failed. Restoring the prior task and code from $backupDir."
     Restore-App $backupDir

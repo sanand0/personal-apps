@@ -1,0 +1,13 @@
+{
+  "name": "TODO",
+  "short_name": "TODO",
+  "id": "/todo/",
+  "scope": "/todo/",
+  "start_url": "/todo/#/today",
+  "display": "standalone",
+  "background_color": "#f4efe4",
+  "theme_color": "#f4efe4",
+  "icons": [{"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}],
+  "share_target": {"action": "/todo/", "method": "GET", "params": {"title": "title", "text": "text", "url": "url"}},
+  "shortcuts": [{"name": "Add a task", "url": "/todo/#/queue?add=1"}, {"name": "Today", "url": "/todo/#/today"}]
+}

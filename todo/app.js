@@ -1,0 +1,1599 @@
+import { db, empty, getJSON, history as fetchHistory, onRemoteSync, postJSON, searchArchive, sync, waitForChange } from './sync.js';
+import {
+  addDays, daysBetween, displayText, dueState, filterSort, fmtDate, isOpen, isoDate, keyOf, matches, newId, opId,
+  project, ref, relDay, resultOf, setResult, source, splitCapture, splitPrefix, withCaptureDate,
+} from './model.js';
+import { element, markdown, reference } from '/swipe/markdown.js';
+import { deviceName, initializeDevice, openDeviceNameDialog } from '/shared/device.js';
+
+const $ = (id) => document.getElementById(id);
+const content = $('content');
+const motion = () => !matchMedia('(prefers-reduced-motion: reduce)').matches;
+const VIEWS = ['today', 'queue', 'inbox', 'agents', 'done'];
+const AGENT_NOTE = 'An agent tag on an accepted Queue task authorises low-risk work: research, drafts, tests and code on an isolated branch. Sending, publishing, deploying, merging, paying, deleting and mark changes always come back to you.';
+let local = empty();
+let items = [];
+let selectedKey, openKey, editingKey, historyKey, histories = {};
+let syncError = '', syncTimer, backoff = 2000, toastTimer, toastUndo, deferRender = false;
+const ghosts = new Map();       // key -> {afterKey, view, list}: changed this session, still shown where it was
+const drafts = {};              // key -> unsaved text in an open task's editor (survives re-renders)
+const showMore = {};
+let chips = [], sort = 'manual', query = '', archive = { q: '', items: [] }, captureSection = 'queue', doneFilter = 'all';
+const registration = navigator.serviceWorker?.register('/todo/sw.js', { type: 'module' }).catch(() => null);
+if (location.protocol === 'https:') $('home-link').href = `https://${location.hostname}/`;
+const today = () => isoDate(new Date());
+
+// ------------------------------------------------------------------ routing
+
+function route() {
+  const hash = location.hash.slice(2) || 'queue';
+  const [path, qs] = hash.split('?');
+  const [view, arg] = path.split('/');
+  return { view: view || 'queue', arg: arg ? decodeURIComponent(arg) : '', params: new URLSearchParams(qs || '') };
+}
+
+function go(hash) {
+  if (location.hash !== hash) location.hash = hash;
+  else render();
+}
+
+addEventListener('hashchange', () => {
+  const r = route();
+  if (r.view === 't') return openTask(r.arg);
+  if (r.view === 'done' && r.params.get('f')) doneFilter = r.params.get('f');
+  // Choosing a view leaves search.
+  query = '';
+  $('search').value = '';
+  chips = [];
+  render();
+  content.focus({ preventScroll: true });
+  scrollTo({ top: 0 });
+});
+
+function openTask(key) {
+  const item = items.find((i) => keyOf(i) === key || i.id === key || i.key === key);
+  if (!item) { toast('That task is not in @todo.md now'); return go('#/queue'); }
+  openKey = selectedKey = keyOf(item);
+  const view = item.section === 'done' || item.expired ? 'done' : item.section === 'suggested' ? 'suggested' : item.section;
+  history.replaceState(null, '', `#/${view}`);
+  render();
+  requestAnimationFrame(() => focusTask(openKey, true));
+}
+
+// ------------------------------------------------------------------ actions
+
+async function save(update) {
+  local = await db((state) => update(state ?? empty()));
+  render();
+  scheduleSync(150);
+}
+
+const HOLD_TYPES = new Set(['state', 'skip', 'unskip']);
+const REVERSE_MS = 5000;
+const lastChange = new Map();  // task id -> its last state change on this device, to spot a quick reversal
+const stateSig = (state, skip) => `${skip ? 'skip' : state}`;
+
+function act(type, item, extra = {}, label) {
+  const op = { id: opId(), type, time: new Date().toISOString(), ...extra };
+  if (item) {
+    // A task gets its durable ID the first time this app acts on it.
+    if (!item.id) {
+      const old = keyOf(item);
+      item.id = newId();
+      if (ghosts.has(old)) { ghosts.set(item.id, ghosts.get(old)); ghosts.delete(old); }
+      if (drafts[old] != null) { drafts[item.id] = drafts[old]; delete drafts[old]; }
+      if (openKey === old) openKey = item.id;
+      if (selectedKey === old) selectedKey = item.id;
+    }
+    op.task = { ...ref(item, local.state?.rev), id: item.id };
+  }
+  if (item && HOLD_TYPES.has(type)) {
+    // State changes go out at once. Reversing one within 5 s sends a quiet undo instead: the server restores the line
+    // exactly and neither shows in the history.
+    const prev = stateSig(item.state, item.skip);
+    const next = type === 'state' ? stateSig(op.to, false) : type === 'skip' ? 'skip' : stateSig(item.state, false);
+    const last = lastChange.get(item.id);
+    lastChange.delete(item.id);
+    if (next !== prev && last && Date.now() - last.at < REVERSE_MS && last.prev === next) {
+      const quiet = { id: opId(), type: 'undo', target: last.op.id, quiet: true, time: op.time, task: op.task, restore: last.before };
+      void save((state) => ({ ...state, outbox: [...state.outbox, quiet], undo: state.undo.filter((u) => u.op !== last.op.id) }));
+      if (label) toast('Reverted');
+      return null;
+    }
+    if (next !== prev) lastChange.set(item.id, { op, prev, at: Date.now(),
+      before: { state: item.state, skip: item.skip, reason: item.reason, section: item.section, done: item.done } });
+  } else if (item) lastChange.delete(item.id);
+  void save((state) => ({ ...state, outbox: [...state.outbox, op],
+    undo: label ? [...state.undo, { op: op.id, task: op.task?.id, label, time: Date.now() }].slice(-20) : state.undo }));
+  if (label) toast(label, op.id);
+  return op;
+}
+
+async function undo(target) {
+  const entry = target ? local.undo.find((u) => u.op === target) : local.undo.at(-1);
+  if (!entry) return toast('Nothing to undo');
+  // An undo operation: the outbox keeps their order, and the server refuses if the task changed since.
+  const op = { id: opId(), type: 'undo', target: entry.op, time: new Date().toISOString() };
+  await save((state) => ({ ...state, outbox: [...state.outbox, op], undo: state.undo.filter((u) => u.op !== entry.op) }));
+  toast('Undone');
+}
+
+// Finishing, skipping or reopening never moves a task on screen: it stays where it was (a "ghost") until the
+// view changes, the page reloads or Clear completed.
+function complete(item) {
+  const key = keyOf(item);
+  const finished = item.state === 'x' || item.skip;
+  rememberGhost(item);
+  if (finished) {
+    const ghost = ghosts.get(item.id || key);
+    const spot = ghost?.moved && spotOf(item);  // you dragged it while done: it reopens where you put it
+    act(item.skip ? 'unskip' : 'state', item, { ...(item.skip ? {} : { to: ' ' }), after_key: ghost?.afterKey }, 'Reopened');
+    // Only Queue and Inbox lists can be reordered, so the view names the section it returns to.
+    if (spot) moveAmong(item, ...spot, ghost.view === 'inbox' ? 'inbox' : 'queue');
+    return;
+  }
+  act('state', item, { to: 'x' }, 'Done');
+  buzz();
+}
+
+function setState(item, to) {
+  if (to === 'x') {
+    // Done means done, even for a skipped task (complete() alone would toggle it back to to-do).
+    if (item.skip) { rememberGhost(item); act('unskip', item, {}); act('state', item, { to: 'x' }, 'Done'); buzz(); return; }
+    return complete(item);
+  }
+  rememberGhost(item);
+  if (item.skip) return act('unskip', item, {}, 'Back to to-do');
+  act('state', item, { to, after_key: ghosts.get(item.id || keyOf(item))?.afterKey },
+    { ' ': item.state === 'x' ? 'Reopened' : 'To do', '>': 'Started', '.': 'Partly done' }[to]);
+}
+
+function rememberGhost(item) {
+  const key = item.id || keyOf(item);
+  if (ghosts.has(key)) return;
+  const row = document.querySelector(`.task[data-key="${CSS.escape(keyOf(item))}"]`);
+  if (!row) return;
+  let prev = row.previousElementSibling;
+  while (prev && prev.classList.contains('ghost')) prev = prev.previousElementSibling;
+  ghosts.set(key, { afterKey: prev?.dataset.key ?? null, view: currentView(), list: row.parentElement?.dataset.list ?? '' });
+}
+
+const currentView = () => (query ? 'search' : route().view);
+
+function buzz() {
+  if (navigator.vibrate && matchMedia('(pointer: coarse)').matches) navigator.vibrate(12);
+}
+
+// ------------------------------------------------------------------ sync
+
+function scheduleSync(delay = 0) {
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(runSync, delay);
+}
+
+async function runSync(force = false) {
+  try {
+    const before = local.state?.rev;
+    await sync(force);
+    syncError = '';
+    backoff = 2000;
+    local = await db();
+    const fresh = local.failed.filter((f) => !f.seen);
+    if (fresh.length) {
+      toast(`Couldn't apply: ${fresh.at(-1).error}`);
+      await db((state) => ({ ...state, failed: state.failed.map((f) => ({ ...f, seen: true })) }));
+      local = await db();
+    }
+    if (!deferRender || before !== local.state?.rev) renderSoon();
+    if (local.outbox.length) scheduleSync(1000);
+    else scheduleSync(60000);
+    watchServer();
+  } catch (error) {
+    syncError = navigator.onLine ? error.message : '';
+    renderStatus();
+    backoff = Math.min(backoff * 2, 60000);
+    scheduleSync(backoff);
+    registration?.then((r) => r?.sync?.register('todo-outbox')).catch(() => {});
+  }
+}
+
+addEventListener('online', () => scheduleSync(0));
+addEventListener('offline', renderStatus);
+// Leaving the app sends anything still waiting.
+document.addEventListener('visibilitychange', () => { if (document.hidden) { commitDraft(openKey); void runSync(true); } else scheduleSync(0); });
+addEventListener('pagehide', () => { void runSync(true); });
+
+// While the app is visible, a long poll brings edits made elsewhere (VS Code on another laptop, agents) in about a
+// second after Dropbox delivers them, instead of waiting for the next periodic sync.
+let watching = false;
+async function watchServer() {
+  if (watching || document.hidden || !navigator.onLine) return;
+  watching = true;
+  try {
+    while (!document.hidden && navigator.onLine) {
+      const version = await waitForChange(local.state?.version);
+      if (version && version !== local.state?.version) await runSync();
+    }
+  } catch {
+    await new Promise((r) => setTimeout(r, 5000));
+  } finally {
+    watching = false;
+  }
+  if (!document.hidden) setTimeout(watchServer, 1000);
+}
+onRemoteSync(async () => { local = await db(); renderSoon(); });
+
+function renderStatus() {
+  const status = $('sync-status');
+  const waiting = local.outbox.length;
+  status.textContent = waiting ? String(waiting) : '';
+  status.className = 'quiet' + (!navigator.onLine ? ' offline' : syncError ? ' error' : waiting ? ' waiting' : '');
+  const when = local.syncedAt ? new Date(local.syncedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'never';
+  status.title = !navigator.onLine ? `Offline · ${waiting} change(s) saved on this device` :
+    syncError ? `Sync problem: ${syncError} · retrying` : waiting ? `${waiting} change(s) syncing` : `Synced at ${when} · tap to sync`;
+  status.ariaLabel = status.title;
+}
+$('sync-status').onclick = () => scheduleSync(0);
+
+let renderQueued = false;
+function renderSoon() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; render(); });
+}
+
+// ------------------------------------------------------------------ text rendering
+
+const REFS = [
+  // Swipe decision references, transcripts and home paths become links to the existing viewers.
+  [/\b(decisions-\d{4}-\d{2}\.jsonl):(\d+)(?:[–-](\d+))?/g, (m, f, a, b) => `[${m}](~/Dropbox/Apps/swipe/${f}#L${a}${b ? '-L' + b : ''})`],
+  [/(~\/[^\s()<>\]]*?(?: [^\s()<>\]]+?)*?\.(?:md|jsonl?|py|js|txt|csv|ya?ml|html))(?::(\d+)(?:[–-](\d+))?)?(?=[\s),.;]|$)/g,
+    (m, p, a, b) => `[${p.split('/').pop()}${a ? ':' + a + (b ? '–' + b : '') : ''}](${p.replace(/ /g, '%20')}${a ? '#L' + a + (b ? '-L' + b : '') : ''})`],
+  [/\((\d{4}-\d{2}-\d{2} [^():]+?\.md):(\d+)(?:[–-](\d+))?\)/g,
+    (m, f, a, b) => `([${f}:${a}${b ? '–' + b : ''}](~/Dropbox/notes/transcripts/${f.replace(/ /g, '%20')}#L${a}${b ? '-L' + b : ''}))`],
+];
+
+function linkify(text) {
+  let out = text;
+  for (const [re, fn] of REFS) out = out.replace(re, fn);
+  return out;
+}
+
+function shortLabel(href) {
+  try {
+    const url = new URL(href);
+    if (url.hostname === 'mail.google.com') return 'Gmail';
+    if (url.hostname.endsWith('chatgpt.com')) return 'ChatGPT';
+    if (url.hostname === 'claude.ai') return 'Claude';
+    if (url.hostname === 'chat.google.com') return 'Google Chat';
+    if (url.hostname.includes('discourse')) return 'Discourse';
+    const text = url.hostname.replace(/^www\./, '') + url.pathname.replace(/\/$/, '');
+    return text.length > 36 ? text.slice(0, 34) + '…' : text;
+  } catch { return href; }
+}
+
+function decorate(node) {
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walker.nextNode()) if (!walker.currentNode.parentElement?.closest('a, code')) texts.push(walker.currentNode);  // top-level text has no parent
+  for (const text of texts) {
+    const parts = text.data.split(/((?<![\w/#&])#[A-Za-z][\w-]*|(?<![\w/.])@[A-Za-z][\w-]*)/);
+    if (parts.length === 1) continue;
+    const frag = document.createDocumentFragment();
+    parts.forEach((part, i) => {
+      if (!(i % 2)) { if (part) frag.append(part); return; }
+      const span = element('span', part, part.startsWith('#') ? 'tag' : 'mention');
+      if (part.startsWith('#')) span.dataset.tag = part.slice(1).toUpperCase();
+      frag.append(span);
+    });
+    text.replaceWith(frag);
+  }
+  for (const a of node.querySelectorAll('a')) {
+    if (/^https?:\/\//.test(a.textContent)) a.textContent = shortLabel(a.textContent);
+    a.addEventListener('click', (e) => e.stopPropagation());
+  }
+  return node;
+}
+
+function inline(text) {
+  const span = element('span');
+  span.append(markdown(linkify(text)));
+  return decorate(span);
+}
+
+// ------------------------------------------------------------------ task rows
+
+function pill(text, cls = '', title = '') {
+  const node = element('span', text, 'pill ' + cls);
+  if (title) node.title = title;
+  return node;
+}
+
+function metaPills(item, t) {
+  const meta = element('div', undefined, 'meta');
+  if (item.priority != null) meta.append(pill(`P${item.priority}`, item.priority <= 1 ? `p${item.priority}` : '', 'Audit-suggested priority'));
+  const finished = item.state === 'x' || !!item.skip;
+  if (item.by && finished) meta.append(pill(`By ${relDay(item.by, t)}${item.estimated ? '?' : ''}`, 'est'));
+  else if (item.by) {
+    const due = dueState(item, t);
+    const cls = { overdue: 'overdue', soon: 'soon', 'late-est': 'est soon', 'soon-est': 'est', later: '' }[due] + (item.estimated ? ' est' : '');
+    meta.append(pill(`${due === 'overdue' || due === 'late-est' ? 'Was due' : 'Due'} ${relDay(item.by, t)}${item.estimated ? '?' : ''}`, cls,
+      item.estimated ? 'Estimated deadline' : 'Firm deadline'));
+  }
+  if (item.on && !finished) meta.append(pill(`⏰ ${relDay(item.on, t)}${item.at ? ' ' + item.at : ''}`, 'on', 'Reminder'));
+  if (item.claim) meta.append(pill(`${item.claim.agent} working`, 'run-running'));
+  else if (item.run && item.run.status !== 'done') meta.append(pill(`${item.run.agent}: ${item.run.status}`, 'run-' + item.run.status));
+  if (item.skip) meta.append(pill(item.skip === 'DROP' ? 'Dropped' : 'Skipped', '', item.reason || ''));
+  if (item.skip && item.reason) meta.append(element('span', item.reason));
+  if (item.state === '>') meta.append(pill('Started'));
+  if (item.state === '.') meta.append(pill('Partly done'));
+  if (item.expired) meta.append(pill('Expired', '', 'Optional idea older than 10 days'));
+  if (item.captured && !item.by && !item.on && route().view !== 'done') meta.append(element('span', relDay(item.captured, t)));
+  if (item.done && route().view === 'search') meta.append(pill(`Done ${relDay(item.done, t)}`));
+  if (item.archive) meta.append(pill('Archive'));
+  if (item.pending) meta.append(pill('Saving', 'pending', 'Saved on this device; syncing'));
+  return meta;
+}
+
+const ICONS = {
+  history: '<path d="M3 10a7 7 0 1 0 2-4.9M3 3v3.5h3.5M10 6v4l2.5 2"/>',
+  link: '<path d="M8.5 11.5a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2l-1 1M11.5 8.5a3 3 0 0 0-4.2 0l-2.6 2.6a3 3 0 0 0 4.2 4.2l1-1"/>',
+  trash: '<path d="M4 6h12M8 6V4h4v2M5.5 6l.8 10h7.4l.8-10M8.5 9v4.5M11.5 9v4.5"/>',
+  top: '<path d="M5 4h10M10 16V8M6.5 11.5 10 8l3.5 3.5"/>',
+  move: '<path d="M4 10h11M11 6l4 4-4 4"/>',
+  keep: '<path d="M6 3h8v14l-4-3-4 3z"/>',
+  close: '<path d="m5 5 10 10M15 5 5 15"/>',
+};
+function iconButton(name, label, fn, cls = '') {
+  const btn = element('button', undefined, 'tool ' + cls);
+  btn.type = 'button';
+  btn.title = label;
+  btn.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true">${ICONS[name]}</svg>`;
+  btn.append(element('span', label));
+  btn.onclick = (e) => { e.stopPropagation(); fn(); };
+  return btn;
+}
+
+function taskRow(item, { ghost = false, draggable = false } = {}) {
+  const t = today();
+  const key = keyOf(item);
+  const row = element('li', undefined, 'task');
+  row.dataset.key = key;
+  row.dataset.state = item.state ?? '';
+  row.tabIndex = -1;
+  row.setAttribute('aria-selected', String(selectedKey === key));
+  const finished = item.state === 'x' || !!item.skip;
+  if (ghost && finished) row.classList.add('ghost');
+  if (item.skip) row.classList.add('skipped');
+  if (item.expired) row.classList.add('expired');
+  const open = openKey === key && !item.archive;
+  if (open) row.classList.add('open');
+  const box = element('button', undefined, 'box');
+  box.type = 'button';
+  box.setAttribute('role', 'checkbox');
+  box.setAttribute('aria-checked', finished ? 'true' : item.state === '.' || item.state === '>' ? 'mixed' : 'false');
+  box.ariaLabel = (finished ? 'Uncheck: ' : 'Complete: ') + displayText(item).slice(0, 80);
+  if (item.state === null || item.archive) box.disabled = true;
+  box.onclick = (e) => { e.stopPropagation(); selectedKey = key; complete(item); };
+  const main = element('div', undefined, 'main');
+  if (open) main.append(...panel(item));
+  else {
+    const text = element('div', undefined, 'text');
+    text.append(inline(displayText(item)));
+    main.onclick = (e) => { if (!e.target.closest('a, button, input, textarea, select')) toggleOpen(key); };
+    main.append(text, metaPills(item, t));
+    if (item.body?.trim()) {
+      const body = element('div', undefined, 'body');
+      body.append(decorate(markdown(linkify(source({ ...item, text: '' }).replace(/^\n/, '')))));
+      main.append(body);
+    }
+  }
+  row.append(box, main);
+  if (draggable && !open) {
+    const handle = element('button', undefined, 'handle');
+    handle.type = 'button';
+    handle.ariaLabel = 'Reorder (or Alt+↑/↓)';
+    handle.title = 'Drag to reorder';
+    handle.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.3"/><circle cx="10.5" cy="3.5" r="1.3"/><circle cx="5.5" cy="8" r="1.3"/><circle cx="10.5" cy="8" r="1.3"/><circle cx="5.5" cy="12.5" r="1.3"/><circle cx="10.5" cy="12.5" r="1.3"/></svg>';
+    handle.addEventListener('pointerdown', (e) => startDrag(e, row, item));
+    row.append(handle);
+  } else if (open) {
+    row.append(iconButton('close', 'Close', () => closePanel(item), 'close-panel'));
+  } else row.append(element('span'));
+  if (!item.archive && !open) enableSwipe(row, main, item);
+  row.addEventListener('focus', () => { selectedKey = key; markSelected(); });
+  return row;
+}
+
+// Opening shows the task; only a second click on its text (or E) makes the text editable.
+function toggleOpen(key, focusField) {
+  if (openKey && openKey !== key) commitDraft(openKey);
+  openKey = openKey === key ? undefined : key;
+  editingKey = openKey && focusField === 'text' ? key : undefined;
+  selectedKey = key;
+  render();
+  if (openKey) requestAnimationFrame(() => {
+    const row = document.querySelector(`.task[data-key="${CSS.escape(key)}"]`);
+    const field = focusField && row?.querySelector(`[data-field="${focusField}"]`);
+    if (field) {
+      field.focus({ preventScroll: true });
+      if (focusField === 'text') { const end = field.value.split('\n')[0].length; field.setSelectionRange(end, end); }
+    } else row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: 'nearest', behavior: motion() ? 'smooth' : 'auto' });
+  });
+}
+
+function startEditing(key) {
+  editingKey = key;
+  render();
+  const area = document.querySelector(`.task[data-key="${CSS.escape(key)}"] [data-field=text]`);
+  if (area) { area.focus({ preventScroll: true }); const end = area.value.split('\n')[0].length; area.setSelectionRange(end, end); }
+}
+
+function stopEditing(key, save = true) {
+  if (save) commitDraft(key); else delete drafts[key];
+  if (editingKey === key) editingKey = undefined;
+  render();
+}
+
+// Clicking anywhere outside the open task saves any edit and collapses it.
+document.addEventListener('click', (e) => {
+  // Clicks on tasks are theirs: another task's text opens that one instead, its circle completes it.
+  if (!openKey || !e.target.isConnected || e.target.closest('.task, dialog, #toast, #banners, datalist')) return;
+  const key = openKey;
+  commitDraft(key);
+  openKey = editingKey = undefined;
+  render();
+});
+
+// A re-render between pointerdown and click would swallow the click (the button it started on is gone), so renders
+// wait until the pointer is released. This matters when leaving the text box saves it.
+let pointerHeld = false, renderPending = false, rendering = false;
+document.addEventListener('pointerdown', () => { pointerHeld = true; }, true);
+const releasePointer = () => setTimeout(() => { pointerHeld = false; if (renderPending) { renderPending = false; render(); } }, 0);
+document.addEventListener('pointerup', releasePointer, true);
+document.addEventListener('pointercancel', releasePointer, true);
+
+function closePanel(item) {
+  commitDraft(keyOf(item));
+  openKey = editingKey = undefined;
+  render();
+  focusTask(keyOf(item));
+}
+
+// What the editor shows: the text without its priority and date (those have their own controls), then details.
+function editable(item) {
+  const { rest } = splitPrefix(item.text);
+  const src = source(item);
+  return setResult(rest, '') + src.slice(item.text.length);
+}
+
+function commitDraft(key) {
+  if (drafts[key] == null) return;
+  const item = items.find((i) => keyOf(i) === key || i.id === key);
+  const value = drafts[key].replace(/\s+$/, '');
+  delete drafts[key];
+  if (!item || !value.trim() || value === editable(item)) return;
+  const { skip, pri, date } = splitPrefix(item.text);
+  const [first, ...details] = value.split('\n');
+  const line = setResult(first, resultOf(item.text));
+  act('edit', item, { text: [skip + pri + date + line, ...details].join('\n'), base_text: source(item) }, 'Saved');
+}
+
+function field(label, ...controls) {
+  const wrap = element('div', undefined, 'field');
+  wrap.append(element('span', label, 'label'));
+  const body = element('div', undefined, 'controls');
+  body.append(...controls.filter(Boolean));
+  wrap.append(body);
+  return wrap;
+}
+
+function segmented(label, options, current, onPick) {
+  const seg = element('div', undefined, 'seg');
+  seg.setAttribute('role', 'radiogroup');
+  seg.ariaLabel = label;
+  for (const [value, text, title] of options) {
+    const b = element('button', text);
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(value === current));
+    if (title) b.title = title;
+    b.onclick = (e) => { e.stopPropagation(); if (value !== current) onPick(value); };
+    seg.append(b);
+  }
+  return seg;
+}
+
+function quick(label, fn, title = '') {
+  const b = element('button', label, 'chip');
+  b.type = 'button';
+  if (title) b.title = title;
+  b.onclick = (e) => { e.stopPropagation(); fn(); };
+  return b;
+}
+
+// One date per task: a reminder (On, optional time) or a deadline (By, maybe an estimate).
+function dueControls(item) {
+  const t = today();
+  const kind = item.on ? 'on' : item.by ? 'by' : '';
+  const date = item.on || item.by || '';
+  const set = (patch, label) => { commitDraft(keyOf(item)); act('due', item, { kind, date, at: item.at || null, estimated: !!item.estimated, ...patch }, label); };
+  const nodes = [segmented('Date', [['', 'None'], ['on', 'Remind', 'Reminder: On DATE'], ['by', 'Due', 'Deadline: By DATE']], kind, (k) => {
+    if (!k) return set({ kind: null, date: null }, 'Date removed');
+    set({ kind: k, date: date || addDays(t, 1), at: k === 'on' ? item.at || null : null, estimated: k === 'by' ? !!item.estimated : false },
+      k === 'on' ? 'Reminder set' : 'Due date set');
+  })];
+  if (kind) {
+    const picker = element('div', undefined, 'picker');
+    const d = element('input'); d.type = 'date'; d.value = date; d.ariaLabel = kind === 'on' ? 'Remind on' : 'Due on'; d.dataset.field = 'date';
+    d.onchange = () => d.value && set({ date: d.value }, `${kind === 'on' ? 'Remind' : 'Due'} ${relDay(d.value, t)}`);
+    picker.append(d);
+    if (kind === 'on') {
+      const tm = element('input'); tm.type = 'time'; tm.value = item.at || ''; tm.ariaLabel = 'Time (optional)'; tm.dataset.field = 'time';
+      tm.onchange = () => set({ at: tm.value || null }, tm.value ? `At ${tm.value}` : 'Any time');
+      picker.append(tm);
+    } else {
+      const est = element('label', undefined, 'check');
+      const cb = element('input'); cb.type = 'checkbox'; cb.checked = !!item.estimated; cb.dataset.field = 'estimate';
+      cb.onchange = () => set({ estimated: cb.checked }, cb.checked ? 'Estimated date' : 'Firm deadline');
+      est.append(cb, element('span', 'Estimate'));
+      est.title = 'An estimate shows as By DATE? and does not nag';
+      picker.append(est);
+    }
+    nodes.push(picker);
+  }
+  // Short, single-line presets.
+  const presets = element('div', undefined, 'presets');
+  const now = new Date();
+  const dayName = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString([], { weekday: 'short' });
+  const sat = addDays(t, ((6 - now.getDay() + 7) % 7) || 7);
+  const mon = addDays(t, ((8 - now.getDay()) % 7) || 7);
+  const fri = addDays(t, ((5 - now.getDay() + 7) % 7) || 7);
+  const remindAt = local.state?.prefs?.remind_at || '08:00';
+  const h = (hhmm) => { const [hh, mm] = hhmm.split(':').map(Number); return `${hh % 12 || 12}${mm ? ':' + String(mm).padStart(2, '0') : ''}${hh < 12 ? 'am' : 'pm'}`; };
+  if (kind !== 'by') {
+    if (now.getHours() < 19) presets.append(quick('7pm', () => set({ kind: 'on', date: t, at: '19:00' }, 'Remind 7pm'), 'Today 7pm'));
+    presets.append(quick(`${h(remindAt)} tom`, () => set({ kind: 'on', date: addDays(t, 1), at: remindAt }, 'Remind tomorrow'), 'Tomorrow'));
+    presets.append(quick(`${dayName(sat)} ${h(remindAt)}`, () => set({ kind: 'on', date: sat, at: remindAt }, `Remind ${dayName(sat)}`), fmtDate(sat)));
+    presets.append(quick(`${dayName(mon)} ${h(remindAt)}`, () => set({ kind: 'on', date: mon, at: remindAt }, `Remind ${dayName(mon)}`), fmtDate(mon)));
+  } else {
+    presets.append(quick('Today', () => set({ date: t }, 'Due today')));
+    presets.append(quick('Tom', () => set({ date: addDays(t, 1) }, 'Due tomorrow'), 'Tomorrow'));
+    presets.append(quick(dayName(fri), () => set({ date: fri }, `Due ${dayName(fri)}`), fmtDate(fri)));
+    presets.append(quick('+1 wk', () => set({ date: addDays(date || t, 7) }, 'A week later'), 'One week later'));
+  }
+  nodes.push(presets);
+  return nodes;
+}
+
+function mentionControls(item) {
+  const wrap = element('div', undefined, 'mentions');
+  for (const name of item.mentions || []) {
+    const chip = element('span', '@' + name, 'pill mention-chip');
+    const x = element('button', '×'); x.type = 'button'; x.ariaLabel = `Remove @${name}`;
+    x.onclick = (e) => { e.stopPropagation(); commitDraft(keyOf(item)); act('mention', item, { remove: name }, `Removed @${name}`); };
+    chip.append(x);
+    wrap.append(chip);
+  }
+  const input = element('input');
+  input.type = 'text';
+  input.placeholder = item.mentions?.length ? 'Add…' : '@ agent or person';
+  input.setAttribute('list', 'mention-list');
+  input.ariaLabel = 'Add an @ tag';
+  input.dataset.field = 'mention';
+  input.autocomplete = 'off';
+  input.enterKeyHint = 'done';
+  const add = () => {
+    const name = input.value.trim().replace(/^@/, '');
+    if (!/^[A-Za-z][\w-]{0,30}$/.test(name)) { if (input.value.trim()) toast('Use letters, digits, - or _'); return; }
+    commitDraft(keyOf(item));
+    act('mention', item, { add: name }, `Added @${name}`);
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+  // Picking a suggestion from the list adds it at once.
+  input.addEventListener('input', (e) => { if (e.inputType === 'insertReplacementText' || !e.inputType) { if ([...$('mention-list').options].some((o) => o.value === input.value.trim())) add(); } });
+  wrap.append(input);
+  return wrap;
+}
+
+function panel(item) {
+  const key = keyOf(item);
+  const nodes = [];
+  if (editingKey === key || drafts[key] != null) {
+    const area = element('textarea', undefined, 'edit');
+    area.value = drafts[key] ?? editable(item);
+    area.dataset.field = 'text';
+    area.autocomplete = 'off';
+    area.ariaLabel = 'Task. First line is the task; lines below are details. Ctrl+Enter or clicking elsewhere saves; Esc cancels.';
+    area.rows = 1;
+    area.spellcheck = true;
+    area.addEventListener('input', () => { drafts[key] = area.value; });
+    // Leaving the box saves it. (A re-render replaces the box without a blur, so typing is never interrupted.)
+    area.addEventListener('blur', () => { if (!rendering && area.isConnected && document.activeElement !== area) stopEditing(key); });
+    area.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); stopEditing(key); focusTask(key); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stopEditing(key, false); focusTask(key); }
+    });
+    nodes.push(area);
+  } else {
+    const view = element('div', undefined, 'text title');
+    view.title = 'Click to edit';
+    view.append(inline(displayText({ ...item, text: setResult(item.text, '') })));
+    view.onclick = (e) => { if (!e.target.closest('a')) startEditing(key); };
+    nodes.push(view);
+    if (item.body?.trim()) {
+      const body = element('div', undefined, 'body');
+      body.append(decorate(markdown(linkify(source({ ...item, text: '' }).replace(/^\n/, '')))));
+      body.title = 'Click to edit';
+      body.onclick = (e) => { if (!e.target.closest('a, input')) startEditing(key); };
+      nodes.push(body);
+    }
+  }
+  if (item.run) {
+    const run = element('div', undefined, 'run');
+    run.append(element('b', `${item.run.agent} · ${item.run.status}`), ' ');
+    if (item.run.summary) run.append(item.run.summary, ' ');
+    if (item.run.url) run.append(reference('Open result', item.run.url));
+    nodes.push(run);
+  }
+  const grid = element('div', undefined, 'fields');
+  if (item.section === 'suggested') {
+    const accept = element('button', 'Accept to Queue', 'primary');
+    accept.type = 'button';
+    accept.onclick = () => { commitDraft(key); act('accept', item, {}, 'Accepted to the top of Queue'); };
+    grid.append(field('Suggestion', accept, skipControls(item, true)));
+  } else {
+    const state = item.skip ? 'skip' : item.state;
+    grid.append(field('State',
+      segmented('State', [[' ', 'To do'], ['>', 'Started', 'Started, submitted or handed off: [>]'], ['.', 'Partly done', 'Some progress or waiting for review: [.]'], ['x', 'Done']],
+        state, (to) => {
+          commitDraft(key);
+          setState(item, to);
+          if (to === 'x') requestAnimationFrame(() => document.querySelector(`.task.open [data-field=result]`)?.focus({ preventScroll: true }));
+        }),
+      skipControls(item)));
+    if (!item.skip) grid.append(field('Result', resultControls(item)));
+    grid.append(field('Date', ...dueControls(item)));
+    grid.append(field('Priority', segmented('Priority', [[null, '–', 'No priority'], [0, 'P0'], [1, 'P1'], [2, 'P2'], [3, 'P3']],
+      item.priority ?? null, (p) => { commitDraft(key); act('priority', item, { priority: p }, p == null ? 'No priority' : `P${p}`); })));
+    grid.append(field('For', mentionControls(item)));
+  }
+  nodes.push(grid);
+  const tools = element('div', undefined, 'tools');
+  if ((isOpen(item) || ghosts.has(keyOf(item))) && item.section !== 'suggested') tools.append(iconButton('top', 'Top', () => { commitDraft(key); toTop(item); }));
+  if (isOpen(item) && item.section !== 'suggested') {
+    if (item.section === 'inbox') tools.append(iconButton('move', 'To Queue', () => { commitDraft(key); act('move', item, { section: 'queue' }, 'Moved to Queue'); }, 'primary'));
+    if (item.section === 'queue') tools.append(iconButton('move', 'To Inbox', () => { commitDraft(key); act('move', item, { section: 'inbox' }, 'Moved to Inbox'); }));
+    if (item.expired) tools.append(iconButton('keep', 'Keep', () => act('keep', item, {}, 'Kept: won\'t expire'), 'primary'));
+  }
+  tools.append(element('span', undefined, 'spacer'));
+  tools.append(iconButton('history', 'History', () => toggleHistory(item)));
+  tools.append(iconButton('link', 'Copy link', () => copyLink(item)));
+  tools.append(iconButton('trash', 'Delete', () => { delete drafts[key]; act('delete', item, {}, 'Deleted'); openKey = undefined; }, 'danger'));
+  nodes.push(tools);
+  if (historyKey === key) nodes.push(historyList(item));
+  return nodes;
+}
+
+// "Done, with a result": Enter saves the #RESULT and marks the task done.
+function resultControls(item) {
+  const key = keyOf(item);
+  const done = item.state === 'x';
+  const input = element('input');
+  input.type = 'text';
+  input.dataset.field = 'result';
+  input.autocomplete = 'off';
+  input.ariaLabel = '#RESULT: what came of it';
+  input.placeholder = done ? 'What came of it? (optional)' : 'Done, with a result…';
+  input.value = resultOf(item.text);
+  input.enterKeyHint = 'done';
+  let saved = resultOf(item.text);
+  const save = (finish) => {
+    const value = input.value.trim();
+    if (value !== saved) {
+      saved = value;
+      commitDraft(key);
+      act('edit', item, { text: setResult(item.text, value) + source(item).slice(item.text.length), base_text: source(item) },
+        value ? 'Result saved' : 'Result removed');
+    }
+    if (finish && value && item.state !== 'x') setState(item, 'x');
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(true); input.blur(); } });
+  input.addEventListener('blur', () => { if (!rendering && input.isConnected) save(false); });
+  const wrap = element('div', undefined, 'result');
+  wrap.append(input);
+  return wrap;
+}
+
+function skipControls(item, reject = false) {
+  const wrap = element('div', undefined, 'skip');
+  const key = keyOf(item);
+  if (!reject) {
+    const toggle = element('button', item.skip ? (item.skip === 'DROP' ? 'Dropped' : 'Skipped') : 'Skip', 'chip skip-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-pressed', String(!!item.skip));
+    toggle.title = item.skip ? 'Un-skip' : 'Deliberately not doing it (#SKIP)';
+    toggle.onclick = (e) => {
+      e.stopPropagation(); commitDraft(key); rememberGhost(item);
+      if (item.skip) act('unskip', item, {}, 'Back to to-do');
+      else act('skip', item, { reason: '', tag: 'SKIP' }, 'Skipped');
+    };
+    wrap.append(toggle);
+  }
+  if (item.skip || reject) {
+    const reason = element('input');
+    reason.type = 'text';
+    reason.placeholder = reject ? 'Why reject? (teaches the audit)' : 'Why? (optional)';
+    reason.value = item.reason || '';
+    reason.ariaLabel = 'Reason';
+    reason.dataset.field = 'reason';
+    reason.autocomplete = 'off';  // browser autofill would insert old values while you type
+    let saved = item.reason || '';
+    const save = () => {
+      const value = reason.value.trim();
+      if (reject) { act('reject', item, { reason: value }, 'Rejected'); return; }
+      if (value !== saved) { saved = value; act('skip', item, { reason: value, tag: item.skip }, 'Reason saved'); }
+    };
+    reason.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); reason.blur(); } });
+    // A box removed by a re-render fires change/blur as it goes: never save half-typed text from it.
+    if (!reject) reason.addEventListener('blur', () => { if (!rendering && reason.isConnected) save(); });
+    wrap.append(reason);
+    if (reject) {
+      const b = element('button', 'Reject');
+      b.type = 'button';
+      b.onclick = (e) => { e.stopPropagation(); save(); };
+      wrap.append(b);
+    }
+  }
+  return wrap;
+}
+
+function historyList(item) {
+  if (!item.id) return element('p', 'History starts when the app first acts on this task.', 'hint');
+  const list = element('ol', undefined, 'history');
+  const rows = histories[item.id];
+  if (!rows) list.append(element('li', 'Loading…'));
+  else if (!rows.length) list.append(element('li', 'No app history yet. Edits made in VS Code show here once the app acts on the task.'));
+  for (const h of rows || []) {
+    const li = element('li');
+    li.append(element('b', new Date(h.time).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })), ' ',
+      `${h.change || h.type || h.kind}${h.status && h.status !== 'applied' ? ` (${h.status})` : ''}${h.device ? ` · ${h.device}` : ''}${h.agent ? ` · ${h.agent}` : ''}${h.summary ? ': ' + h.summary : ''}${h.error ? ': ' + h.error : ''}`);
+    list.append(li);
+  }
+  return list;
+}
+
+async function toggleHistory(item) {
+  historyKey = historyKey === keyOf(item) ? undefined : keyOf(item);
+  render();
+  if (historyKey && item.id) {
+    try { histories[item.id] = await fetchHistory(item.id); } catch { histories[item.id] = []; }
+    render();
+  }
+}
+
+function copyLink(item) {
+  if (!item.id) act('edit', item, { text: source(item), base_text: source(item) });  // assigns a durable ID
+  const url = `${location.origin}/todo/#/t/${item.id}`;
+  navigator.clipboard?.writeText(url).then(() => toast('Link copied'), () => toast(url));
+}
+
+// ------------------------------------------------------------------ gestures
+
+function enableSwipe(row, main, item) {
+  let start, dx = 0, active = false;
+  main.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch' || e.target.closest('a, button, textarea, input')) return;
+    start = { x: e.clientX, y: e.clientY };
+    dx = 0;
+    active = false;
+  });
+  main.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    const x = e.clientX - start.x, y = e.clientY - start.y;
+    if (!active && Math.abs(x) > 14 && Math.abs(x) > Math.abs(y) * 1.6) { active = true; main.setPointerCapture(e.pointerId); row.classList.add('swiping'); }
+    if (!active) { if (Math.abs(y) > 12) start = null; return; }
+    dx = x;
+    main.style.translate = `${dx * 0.85}px 0`;
+    row.classList.toggle('swipe-right', dx > 80);
+    row.classList.toggle('swipe-left', dx < -80);
+  });
+  const end = () => {
+    if (!start) return;
+    start = null;
+    main.style.translate = '';
+    row.classList.remove('swiping', 'swipe-right', 'swipe-left');
+    if (!active) return;
+    if (dx > 80 && item.state !== null) complete(item);
+    else if (dx < -80 && isOpen(item)) toggleOpen(keyOf(item), 'date');
+  };
+  main.addEventListener('pointerup', end);
+  main.addEventListener('pointercancel', end);
+}
+
+function startDrag(e, row, item) {
+  e.preventDefault();
+  const list = row.parentElement;
+  const siblings = () => [...list.querySelectorAll('.task')].filter((r) => r !== row);
+  const startY = e.clientY;
+  let target = null;
+  row.classList.add('dragging');
+  row.setPointerCapture(e.pointerId);
+  const move = (ev) => {
+    row.style.translate = `0 ${ev.clientY - startY}px`;
+    target = null;
+    for (const r of siblings()) {
+      r.classList.remove('drop-before');
+      const box = r.getBoundingClientRect();
+      if (!target && ev.clientY < box.top + box.height / 2) target = r;
+    }
+    target?.classList.add('drop-before');
+    if (ev.clientY < 80) scrollBy(0, -12);
+    if (ev.clientY > innerHeight - 120) scrollBy(0, 12);
+  };
+  const up = () => {
+    row.removeEventListener('pointermove', move);
+    row.classList.remove('dragging');
+    row.style.translate = '';
+    for (const r of siblings()) r.classList.remove('drop-before');
+    if (target === row.nextElementSibling || (!target && !row.nextElementSibling)) return;
+    const rows = siblings();
+    place(item, rows, target ? rows.indexOf(target) : rows.length);
+  };
+  row.addEventListener('pointermove', move);
+  row.addEventListener('pointerup', up, { once: true });
+  row.addEventListener('pointercancel', up, { once: true });
+}
+
+// A row you just changed stays put on screen (a ghost) until you move it yourself. Moving an open one moves it in
+// the file too. A done or skipped one is already in the Done log, so only its place on screen changes; reopening it
+// then puts it there. `rows` is its list without it; it lands before rows[at].
+function place(item, rows, at) {
+  const key = keyOf(item);
+  if (isOpen(item)) return moveAmong(item, rows, at);
+  const ghost = ghosts.get(key);
+  if (!ghost) return;
+  ghosts.delete(key);  // re-added last, so the row it now follows is already laid out when ghosts are placed
+  ghosts.set(key, { ...ghost, afterKey: rows[at - 1]?.dataset.key ?? null, moved: true });
+  render();
+  toast('Moved');
+}
+
+// Moves a task in the file next to the open tasks around rows[at] (done rows on screen are not in its section).
+function moveAmong(item, rows, at, section = item.section) {
+  ghosts.delete(keyOf(item));
+  const real = (r) => !r.classList.contains('ghost');
+  const find = (r) => r && items.find((i) => keyOf(i) === r.dataset.key);
+  const before = find(rows.slice(at).find(real));
+  const after = !before && find(rows.slice(0, at).findLast(real));
+  moveRelative(item, before ? { before } : after ? { after } : {}, section);
+}
+
+// Where a row sits on screen, as place() takes it.
+function spotOf(item) {
+  const row = document.querySelector(`#content .task[data-key="${CSS.escape(keyOf(item))}"]`);
+  if (!row) return;
+  const all = [...row.parentElement.querySelectorAll('.task')];
+  return [all.filter((r) => r !== row), all.indexOf(row)];
+}
+
+function toTop(item) {
+  if (!isOpen(item)) return place(item, [], 0);
+  ghosts.delete(keyOf(item));
+  act('move', item, { section: item.section }, 'Moved to top');
+}
+
+function moveRelative(item, { before, after }, section = item.section) {
+  const extra = { section };
+  if (before) extra.before = ref(before, local.state?.rev);
+  else if (after) extra.after = ref(after, local.state?.rev);
+  act('move', item, extra, 'Moved');
+}
+
+// ------------------------------------------------------------------ capture
+
+function openCapture(text = '', section) {
+  captureSection = section || (route().view === 'inbox' ? 'inbox' : 'queue');
+  for (const b of document.querySelectorAll('#capture [data-section]')) b.setAttribute('aria-checked', String(b.dataset.section === captureSection));
+  $('capture-text').value = text;
+  $('capture-added').replaceChildren();
+  if (!$('capture').open) $('capture').showModal();
+  $('capture-text').focus();
+  updateCaptureHint();
+}
+
+function updateCaptureHint() {
+  const parts = splitCapture($('capture-text').value);
+  $('capture-add').textContent = parts.length > 1 ? `Add ${parts.length}` : 'Add';
+}
+
+function submitCapture() {
+  const area = $('capture-text');
+  const parts = splitCapture(area.value);
+  if (!parts.length) return;
+  const t = today();
+  const ops = parts.map((text) => ({ id: opId(), type: 'add', time: new Date().toISOString(),
+    new: { id: newId(), text: withCaptureDate(text, t), section: captureSection } }));
+  // Newest at the top: add in reverse so the first pasted line ends up first.
+  void save((state) => ({ ...state, outbox: [...state.outbox, ...ops.reverse()],
+    undo: [...state.undo, ...ops.map((op) => ({ op: op.id, label: 'Added', time: Date.now() }))].slice(-20) }));
+  for (const text of parts) $('capture-added').prepend(element('li', text.split('\n')[0]));
+  area.value = '';
+  updateCaptureHint();
+  area.focus();  // keeps the keyboard up for the next one
+}
+
+$('add').onclick = () => openCapture();
+$('capture-form').onsubmit = (e) => { e.preventDefault(); submitCapture(); };
+$('capture-text').addEventListener('input', updateCaptureHint);
+$('capture-text').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitCapture(); }
+});
+for (const b of document.querySelectorAll('#capture [data-section]')) {
+  b.onclick = () => { captureSection = b.dataset.section; for (const o of document.querySelectorAll('#capture [data-section]')) o.setAttribute('aria-checked', String(o === b)); $('capture-text').focus(); };
+}
+for (const d of document.querySelectorAll('dialog')) {
+  d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+  for (const c of d.querySelectorAll('[data-close]')) c.onclick = () => d.close();
+}
+$('capture').addEventListener('close', () => { if (route().view !== 'search') render(); });
+
+// ------------------------------------------------------------------ views
+
+function button(parent, label, fn, cls = '') {
+  const btn = element('button', label, cls);
+  btn.type = 'button';
+  btn.onclick = fn;
+  parent.append(btn);
+  return btn;
+}
+
+function section(title, count, extra) {
+  const h = element('h2', undefined, 'section');
+  h.append(element('span', title));
+  if (count != null) h.append(element('span', String(count), 'count'));
+  if (extra) h.append(extra);
+  return h;
+}
+
+function list(rows, opts = {}) {
+  const ul = element('ul', undefined, 'tasks');
+  for (const item of rows) ul.append(taskRow(item, opts));
+  return ul;
+}
+
+function emptyNote(title, text) {
+  const p = element('div', undefined, 'empty');
+  p.append(element('strong', title), text);
+  return p;
+}
+
+function withGhosts(rows, view, list = '') {
+  const out = [...rows];
+  for (const [key, ghost] of ghosts) {
+    if (ghost.view !== view || (ghost.list || '') !== list) continue;
+    const item = items.find((i) => keyOf(i) === key || i.id === key);
+    if (!item) continue;
+    const at = out.findIndex((i) => i === item);
+    if (at >= 0) out.splice(at, 1);  // it is still in this list: keep it where it was, not where it moved to
+    const after = ghost.afterKey ? out.findIndex((i) => keyOf(i) === ghost.afterKey) + 1 : 0;
+    out.splice(after > 0 ? after : 0, 0, { ...item, __ghost: true });
+  }
+  return out;
+}
+
+function listWithGhosts(rows, view, opts = {}) {
+  const ul = element('ul', undefined, 'tasks');
+  ul.dataset.list = opts.list || '';
+  for (const item of withGhosts(rows, view, opts.list || '')) ul.append(taskRow(item, { ...opts, ghost: !!item.__ghost }));
+  return ul;
+}
+
+function clearButton() {
+  const view = currentView();
+  const finished = [...ghosts].filter(([k, g]) => g.view === view && items.some((i) => (keyOf(i) === k || i.id === k) && (i.state === 'x' || i.skip)));
+  const btn = element('button', 'Clear completed', 'quiet');
+  btn.type = 'button';
+  btn.onclick = () => { for (const [k, g] of ghosts) if (g.view === view) ghosts.delete(k); render(); };
+  // Always present (hidden when empty) so the header never changes height.
+  btn.style.visibility = finished.length ? '' : 'hidden';
+  return btn;
+}
+
+function toolbar(view, pool) {
+  const bar = $('toolbar');
+  bar.replaceChildren();
+  if (!['queue', 'inbox'].includes(view)) return;
+  // Sort first and set apart: it changes only what you see, never the file.
+  const sortWrap = element('label', undefined, 'sort');
+  sortWrap.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4v12M3 13l3 3 3-3M14 16V4M11 7l3-3 3 3"/></svg>';
+  const select = element('select');
+  select.ariaLabel = 'Sort (does not change the file)';
+  for (const [value, label] of [['manual', 'Your order'], ['priority', 'Priority'], ['due', 'Date'], ['newest', 'Newest']]) {
+    const o = element('option', label); o.value = value; select.append(o);
+  }
+  select.value = sort;
+  select.onchange = () => { sort = select.value; ghosts.clear(); render(); };
+  sortWrap.append(select);
+  bar.append(sortWrap, element('span', undefined, 'divider'));
+  const options = [['urgent', 'P0–P1'], ['dated', 'Dated'], ['overdue', 'Overdue'], ['mine', 'Mine']];
+  const agents = new Set(pool.flatMap((i) => i.mentions || i.agents || []));
+  for (const a of [...agents].sort()) options.push(['@' + a, '@' + a]);
+  const tagCounts = {};
+  for (const i of pool) for (const t of i.tags || []) tagCounts[t] = (tagCounts[t] || 0) + 1;
+  for (const [t] of Object.entries(tagCounts).sort((a, b) => b[1] - a[1]).slice(0, 6)) options.push(['#' + t, '#' + t]);
+  for (const [value, label] of options) {
+    const chip = element('button', label, 'chip');
+    chip.type = 'button';
+    chip.setAttribute('aria-pressed', String(chips.includes(value)));
+    chip.onclick = () => { chips = chips.includes(value) ? chips.filter((c) => c !== value) : [...chips, value]; ghosts.clear(); render(); };
+    bar.append(chip);
+  }
+}
+
+function renderQueue(t) {
+  const frag = document.createDocumentFragment();
+  const suggested = items.filter((i) => i.section === 'suggested' && isOpen(i));
+  if (suggested.length) {
+    const banner = element('div', undefined, 'banner info');
+    const link = element('a', `Review ${suggested.length} suggestion${suggested.length > 1 ? 's' : ''}`);
+    link.href = '#/suggested';
+    banner.append(link, ' from the pending-actions audit and agents.');
+    frag.append(banner);
+  }
+  const pool = items.filter((i) => i.section === 'queue' && isOpen(i) && !i.expired);
+  toolbar('queue', pool);
+  const current = filterSort(pool, { chips, sort, today: t });
+  const draggable = sort === 'manual' && !chips.length;
+  frag.append(section('Queue', current.length, clearButton()));
+  if (!current.length && !ghosts.size) frag.append(emptyNote('Queue is clear.', ' Add with + or N.'));
+  frag.append(listWithGhosts(current, 'queue', { draggable }));
+  const expired = items.filter((i) => i.section === 'queue' && isOpen(i) && i.expired).length;
+  if (expired) {
+    const p = element('p', undefined, 'empty');
+    const a = element('a', `${expired} optional ideas expired`);
+    a.href = '#/done?f=expired';
+    p.append(a, ' after 10 days below the top 20. They stay in @todo.md and can be brought back.');
+    frag.append(p);
+  }
+  return frag;
+}
+
+function renderInbox(t) {
+  const frag = document.createDocumentFragment();
+  const pool = items.filter((i) => i.section === 'inbox' && isOpen(i));
+  toolbar('inbox', pool);
+  const rows = filterSort(pool, { chips, sort, today: t });
+  frag.append(section('Inbox', rows.length, clearButton()));
+  if (!rows.length && !ghosts.size) frag.append(emptyNote('Nothing to sort.', ' Ideas and captures land here; they never expire.'));
+  frag.append(listWithGhosts(rows, 'inbox', { draggable: sort === 'manual' && !chips.length }));
+  return frag;
+}
+
+function renderSuggested() {
+  $('toolbar').replaceChildren();
+  const frag = document.createDocumentFragment();
+  const rows = items.filter((i) => i.section === 'suggested' && isOpen(i));
+  frag.append(section('Suggested', rows.length));
+  frag.append(element('p', 'Proposals from the pending-actions audit and agents. Accepting puts a task at the top of Queue; an agent tag only authorises work once you accept. Rejection reasons teach the audit.', 'empty'));
+  if (!rows.length) frag.append(emptyNote('No suggestions waiting.', ''));
+  frag.append(listWithGhosts(rows, 'suggested'));
+  return frag;
+}
+
+function habitRows(t) {
+  const wrap = element('div', undefined, 'habits');
+  const toggles = new Map(local.outbox.filter((op) => op.type === 'habit').map((op) => [`${op.habit}|${op.date}`, op.done]));
+  for (const habit of local.state?.habits || []) {
+    const row = element('div', undefined, 'habit');
+    const done = toggles.get(`${habit.id}|${t}`) ?? habit.days.find((d) => d.date === t)?.done;
+    const box = element('button', undefined, 'box');
+    box.type = 'button';
+    box.setAttribute('role', 'checkbox');
+    box.setAttribute('aria-checked', String(!!done));
+    box.ariaLabel = `${habit.name} today`;
+    box.onclick = () => { act('habit', null, { habit: habit.id, date: t, done: !done }); buzz(); };
+    const label = element('div');
+    label.append(element('div', habit.name, 'name'), element('div', habit.rule, 'rule'));
+    const dots = element('div', undefined, 'dots');
+    dots.ariaLabel = 'Last 14 days';
+    for (const d of habit.days) {
+      const on = d.date === t ? done : d.done;
+      const dot = element('i', undefined, (on ? 'done' : '') + (d.due ? '' : ' off'));
+      dot.title = `${d.date}${on ? ' ✓' : ''}`;
+      dots.append(dot);
+    }
+    row.dataset.state = done ? 'x' : ' ';
+    row.append(box, label, dots);
+    wrap.append(row);
+  }
+  return wrap;
+}
+
+function renderToday(t) {
+  $('toolbar').replaceChildren();
+  const frag = document.createDocumentFragment();
+  const open = items.filter((i) => isOpen(i) && i.section !== 'suggested');
+  const overdue = open.filter((i) => i.by && i.by < t && !i.estimated);
+  const dueSoon = open.filter((i) => i.by && i.by >= t && daysBetween(t, i.by) <= 2 && !overdue.includes(i));
+  const reminders = open.filter((i) => i.on && i.on <= t && !overdue.includes(i) && !dueSoon.includes(i));
+  const lateEstimates = open.filter((i) => i.by && i.by < t && i.estimated && !reminders.includes(i));
+  const prep = open.filter((i) => i.prep && i.by && daysBetween(t, i.by) <= 7 && ![...overdue, ...dueSoon, ...reminders].includes(i));
+  const attention = items.filter((i) => i.run && ['review', 'blocked', 'failed', 'handoff'].includes(i.run.status) && isOpen(i));
+  // What you have under way, in file order, unless it already shows above for its date or an agent's result.
+  const shown = [...overdue, ...dueSoon, ...reminders, ...prep, ...lateEstimates, ...attention];
+  const underway = open.filter((i) => (i.state === '>' || i.state === '.') && !shown.includes(i));
+  const inbox = items.filter((i) => i.section === 'inbox' && isOpen(i)).length;
+  const suggested = items.filter((i) => i.section === 'suggested' && isOpen(i)).length;
+  const tiles = element('div', undefined, 'tiles');
+  const tile = (n, label, href, hot) => { if (!n) return; const a = element('a', undefined, 'tile' + (hot && n ? ' hot' : '')); a.href = href; a.append(element('b', String(n)), element('span', label)); tiles.append(a); };
+  tile(overdue.length, 'overdue', '#/today', true);
+  tile(dueSoon.length + reminders.length, 'due or reminding', '#/today');
+  tile(attention.length, 'agent results need you', '#/agents', true);
+  tile(inbox, 'in Inbox', '#/inbox');
+  tile(suggested, 'suggested', '#/suggested');
+  if (tiles.children.length) frag.append(tiles);
+  const block = (title, rows, note) => {
+    if (!rows.length && !ghostsFor('today', title).length) return;
+    frag.append(section(title, rows.length));
+    if (note) frag.append(element('p', note, 'empty'));
+    frag.append(listWithGhosts(rows, 'today', { list: title }));
+  };
+  block('Overdue', overdue);
+  block('Due soon', dueSoon);
+  block('Reminders', reminders);
+  block('In progress', underway);
+  block('Prepare', prep, 'Upcoming events with #PREP notes.');
+  block('Estimated deadlines passed', lateEstimates);
+  block('Agents need you', attention);
+  if (local.state?.habits?.length) { frag.append(section('Habits')); frag.append(habitRows(t)); }
+  const lists = (local.state?.lists || []).filter((l) => l.file === 'checklists');
+  if (lists.length) {
+    const a = element('a', 'Open');
+    a.href = '#/lists';
+    frag.append(section('Checklists', lists.length, a));
+    const p = element('p', lists.map((l) => `${l.list} (${l.items.filter((i) => i.state === 'x').length}/${l.items.filter((i) => i.state !== null).length})`).join(' · '), 'empty');
+    frag.append(p);
+  }
+  if (!overdue.length && !dueSoon.length && !reminders.length && !prep.length && !attention.length) {
+    frag.append(emptyNote('Nothing urgent today.', ' Reminders, deadlines and #PREP show here.'));
+  }
+  return frag;
+}
+
+function ghostsFor(view, list = '') { return [...ghosts.values()].filter((g) => g.view === view && (g.list || '') === list); }
+
+function renderAgents(t) {
+  $('toolbar').replaceChildren();
+  const frag = document.createDocumentFragment();
+  const open = items.filter((i) => isOpen(i) && i.section === 'queue');
+  const needs = items.filter((i) => i.run && ['review', 'blocked', 'failed', 'handoff', 'partial'].includes(i.run.status) && isOpen(i));
+  const running = open.filter((i) => i.claim);
+  const ready = open.filter((i) => i.agents?.length && !i.claim && !i.expired && !needs.includes(i));
+  frag.append(element('p', AGENT_NOTE, 'empty'));
+  frag.append(section('Needs you', needs.length));
+  frag.append(needs.length || ghostsFor('agents', 'needs').length ? listWithGhosts(needs, 'agents', { list: 'needs' }) : emptyNote('Nothing waiting.', ''));
+  frag.append(section('Running', running.length));
+  if (running.length) frag.append(listWithGhosts(running, 'agents', { list: 'running' }));
+  frag.append(section('Ready for agents', ready.length));
+  frag.append(ready.length || ghostsFor('agents', 'ready').length ? listWithGhosts(ready, 'agents', { list: 'ready' }) : emptyNote('No tagged tasks.', ' Add @Codex, @Claude or @ChatGPT to a task.'));
+  const runs = local.state?.runs || [];
+  if (runs.length) {
+    frag.append(section('Recent runs', runs.length));
+    const ul = element('ul', undefined, 'notice-list');
+    for (const r of runs.slice(0, 20)) {
+      const li = element('li');
+      li.append(element('time', new Date(r.time).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })),
+        element('b', `${r.agent} · ${r.status}`), ' ', r.summary || r.text || '');
+      if (r.url) li.append(' ', reference('result', r.url));
+      if (r.task) { const a = element('a', ' task'); a.href = `#/t/${r.task}`; li.append(a); }
+      ul.append(li);
+    }
+    frag.append(ul);
+  }
+  return frag;
+}
+
+function renderDone(t, params) {
+  const frag = document.createDocumentFragment();
+  const filters = [['all', 'All'], ['done', 'Completed'], ['skipped', 'Skipped'], ['partial', 'Partial'], ['expired', 'Expired']];
+  const bar = $('toolbar');
+  bar.replaceChildren();
+  for (const [value, label] of filters) {
+    const chip = element('button', label, 'chip');
+    chip.type = 'button';
+    chip.setAttribute('aria-pressed', String(doneFilter === value));
+    chip.onclick = () => { doneFilter = value; render(); };
+    bar.append(chip);
+  }
+  if (doneFilter === 'expired') {
+    const rows = items.filter((i) => i.section === 'queue' && isOpen(i) && i.expired);
+    frag.append(section('Expired optional ideas', rows.length));
+    frag.append(element('p', 'Queued ideas with only a capture date expire after 10 days, unless they are among the first 20 in Queue. They stay in @todo.md. Move one to the top of Queue (Top) or Keep it (adds #KEEP) to bring it back, or skip it.', 'empty'));
+    frag.append(list(rows.slice(0, showMore.expired || 150)));
+    if (rows.length > (showMore.expired || 150)) frag.append(moreButton('expired', rows.length));
+    return frag;
+  }
+  let rows = items.filter((i) => i.section === 'done' && i.state !== null);
+  if (doneFilter === 'done') rows = rows.filter((i) => i.state === 'x' && !i.skip);
+  if (doneFilter === 'skipped') rows = rows.filter((i) => i.skip);
+  if (doneFilter === 'partial') rows = rows.filter((i) => i.state === '.' && !i.skip);
+  const limit = showMore.done || 120;
+  // Group by day; a task reopened from here stays visible in its day until you leave the view.
+  const days = [];
+  for (const item of rows.slice(0, limit)) {
+    const day = item.done || item.group;
+    if (days.at(-1)?.day !== day) days.push({ day, item, rows: [] });
+    days.at(-1).rows.push(item);
+  }
+  for (const [k, g] of ghosts) {
+    if (g.view !== 'done' || days.some((d) => d.day === g.list)) continue;
+    const it = items.find((i) => keyOf(i) === k || i.id === k);
+    if (it) days.push({ day: g.list, item: it, rows: [] });
+  }
+  for (const { day, item, rows: dayRows } of days) {
+    frag.append(section(item.done && day === item.done ? `${relDay(item.done, t)} · ${fmtDate(item.done)}` : day, dayRows.length));
+    frag.append(listWithGhosts(dayRows, 'done', { list: day }));
+  }
+  if (!rows.length) frag.append(emptyNote('Nothing here yet.', ''));
+  if (rows.length > limit) frag.append(moreButton('done', rows.length));
+  frag.append(element('p', 'Older months are in archive/todo-archive.md: search finds them.', 'empty'));
+  return frag;
+}
+
+function moreButton(key, total) {
+  const btn = element('button', `Show more (${total - (showMore[key] || (key === 'done' ? 120 : 150))} left)`);
+  btn.type = 'button';
+  btn.onclick = () => { showMore[key] = (showMore[key] || 120) + 200; render(); };
+  return btn;
+}
+
+function renderLists() {
+  $('toolbar').replaceChildren();
+  const frag = document.createDocumentFragment();
+  const lists = local.state?.lists || [];
+  if (!lists.length) frag.append(emptyNote('No lists yet.', ' Add ## sections with - [ ] items to ~/Dropbox/notes/checklists.md.'));
+  for (const l of lists) {
+    const extra = l.reset ? element('button', 'Reset', 'quiet') : null;
+    if (extra) { extra.type = 'button'; extra.onclick = () => { act('reset', null, { file: l.file, list: l.list }, `Reset ${l.list}`); }; }
+    frag.append(section(l.list, l.items.filter((i) => i.state !== null).length, extra));
+    if (l.file === 'Agent queue') frag.append(element('p', 'Read-only here: the dispatcher reads this file for batch work.', 'empty'));
+    const ul = element('ul', undefined, 'checklist');
+    const toggles = new Map(local.outbox.filter((op) => op.type === 'check' && op.file === l.file).map((op) => [op.fp, op.done]));
+    for (const it of l.items) {
+      const li = element('li', undefined, `depth-${Math.min(it.depth, 2)}${it.state === null ? ' note' : ''}`);
+      const done = toggles.has(it.fp) ? toggles.get(it.fp) : it.state === 'x';
+      li.dataset.state = done ? 'x' : it.state ?? '';
+      if (it.state !== null && l.editable) {
+        const box = element('button', undefined, 'box');
+        box.type = 'button';
+        box.setAttribute('role', 'checkbox');
+        box.setAttribute('aria-checked', String(done));
+        box.ariaLabel = it.text;
+        box.onclick = () => act('check', null, { file: l.file, fp: it.fp, done: !done });
+        li.append(box);
+      }
+      li.append(inline(it.text));
+      ul.append(li);
+    }
+    frag.append(ul);
+  }
+  return frag;
+}
+
+function renderNotifications() {
+  $('toolbar').replaceChildren();
+  const frag = document.createDocumentFragment();
+  const rows = local.state?.notifications || [];
+  frag.append(section('Notifications', rows.length));
+  const ul = element('ul', undefined, 'notice-list');
+  for (const n of rows) {
+    const li = element('li');
+    li.append(element('time', new Date(n.time).toLocaleString()), element('b', n.title), ' ', n.body || '');
+    if (n.task) { const a = element('a', ' open'); a.href = `#/t/${n.task}`; li.append(a); }
+    ul.append(li);
+  }
+  frag.append(rows.length ? ul : emptyNote('No notifications yet.', ''));
+  return frag;
+}
+
+function renderSearch(t) {
+  $('toolbar').replaceChildren();
+  const frag = document.createDocumentFragment();
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = items.filter((i) => i.state !== null && matches(i, words));
+  frag.append(section(`Matches in @todo.md`, found.length));
+  frag.append(found.length || ghostsFor('search', 'current').length ? listWithGhosts(found.slice(0, 200), 'search', { list: 'current' }) : emptyNote('No current tasks match.', ''));
+  if (archive.q === query) {
+    frag.append(section('Archive', archive.items.length));
+    if (archive.items.length) frag.append(list(archive.items.slice(0, 200)));
+  } else frag.append(element('p', 'Searching the archive…', 'empty'));
+  return frag;
+}
+
+let archiveTimer;
+$('search').addEventListener('input', () => {
+  query = $('search').value.trim();
+  render();
+  clearTimeout(archiveTimer);
+  if (query) archiveTimer = setTimeout(async () => {
+    const q = query;
+    try { archive = { q, items: await searchArchive(q) }; } catch { archive = { q, items: [] }; }
+    if (q === query) render();
+  }, 250);
+});
+$('search').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { $('search').value = ''; query = ''; render(); $('search').blur(); }
+  if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(1); }
+});
+
+function renderBanners() {
+  const wrap = $('banners');
+  wrap.replaceChildren();
+  const state = local.state;
+  if (!state) return;
+  if (state.readonly) {
+    const b = element('div', undefined, 'banner');
+    b.append(element('strong', 'Read-only. '), state.readonly);
+    wrap.append(b);
+  }
+  for (const c of state.conflicts || []) {
+    const b = element('details', undefined, 'banner');
+    const summary = element('summary');
+    summary.append(element('strong', 'Needs attention. '), c.message || c.type);
+    b.append(summary);
+    const row = element('div', undefined, 'row');
+    const choice = (label, value) => button(row, label, () => act('resolve', null, { conflict: c.conflict, choice: value }, label));
+    if (c.type === 'overwritten') { choice('Reapply my changes', 'reapply'); choice('Keep the file', 'keep'); }
+    if (c.type === 'shrunk') { choice('Restore previous version', 'restore'); choice('The file is right', 'confirm'); }
+    if (c.type === 'dropbox-copy') choice('I merged it: archive the copy', 'archive');
+    if (c.type === 'result') choice('Dismiss (the result stays saved)', 'dismiss');
+    if (c.url) row.append(reference('Open result', c.url));
+    if (c.tasks?.length) { const a = element('a', 'Show task', 'button-link'); a.href = `#/t/${c.tasks[0]}`; row.append(a); }
+    b.append(row);
+    if (c.diff) { const pre = element('pre', c.diff); b.append(pre); }
+    wrap.append(b);
+  }
+  const failed = local.failed.filter((f) => !f.dismissed).slice(-3);
+  if (failed.length) {
+    const b = element('div', undefined, 'banner');
+    b.append(element('strong', `${failed.length} change(s) not applied. `));
+    for (const f of failed) b.append(element('div', `${f.op.type}${f.op.task ? ' “' + (f.op.task.text || '').slice(0, 60) + '”' : ''}: ${f.error}`));
+    const row = element('div', undefined, 'row');
+    button(row, 'Dismiss', () => save((s) => ({ ...s, failed: s.failed.map((x) => ({ ...x, dismissed: true })) })));
+    b.append(row);
+    wrap.append(b);
+  }
+  if (!navigator.onLine && local.outbox.length) {
+    const b = element('div', `Offline: ${local.outbox.length} change(s) are saved on this device and will sync when you reconnect.`, 'banner info');
+    wrap.append(b);
+  }
+}
+
+function counts(t) {
+  const open = items.filter(isOpen);
+  const today = open.filter((i) => i.section !== 'suggested' && ((i.by && i.by <= addDays(t, 2) && !i.estimated) || (i.on && i.on <= t))).length;
+  const queue = open.filter((i) => i.section === 'queue' && !i.expired).length;
+  const inbox = open.filter((i) => i.section === 'inbox').length;
+  const agents = items.filter((i) => i.run && ['review', 'blocked', 'failed', 'handoff'].includes(i.run.status) && isOpen(i)).length;
+  return { today, queue, inbox, agents, done: '' };
+}
+
+function render() {
+  if (pointerHeld) { renderPending = true; return; }
+  const t = today();
+  items = project(local.state, local.outbox, t);
+  const r = route();
+  const view = query ? 'search' : r.view;
+  const c = counts(t);
+  for (const a of document.querySelectorAll('#tabs a')) {
+    a.querySelector('b').textContent = c[a.dataset.view] || '';
+    if (a.dataset.view === view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  }
+  document.title = c.today ? `TODO (${c.today})` : 'TODO';
+  renderStatus();
+  renderBanners();
+  if (!local.state) return;
+  const active = document.activeElement;
+  const focused = active?.closest?.('.task')?.dataset.key;
+  const fieldName = active?.dataset?.field;
+  const typing = fieldName && (active.tagName === 'TEXTAREA' || active.type === 'text');
+  const caret = typing ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+  const builders = { today: renderToday, queue: renderQueue, inbox: renderInbox, agents: renderAgents, done: (tt) => renderDone(tt, r.params),
+    suggested: renderSuggested, lists: renderLists, notifications: renderNotifications, search: renderSearch };
+  const frag = (builders[view] || renderQueue)(t);
+  // The box being typed in moves into the new list as it is (same element, value, caret and listeners), so a sync
+  // never interrupts typing or saves half-typed text.
+  let kept = null;
+  if (typing && focused) {
+    const field = `[data-field="${fieldName}"]`;
+    const twin = frag.querySelector(`.task[data-key="${CSS.escape(focused)}"] ${field}`)
+      ?? (openKey ? frag.querySelector(`.task[data-key="${CSS.escape(openKey)}"] ${field}`) : null);
+    if (twin) { rendering = true; twin.replaceWith(active); kept = active; }
+  }
+  rendering = true;
+  content.replaceChildren(frag);
+  rendering = false;
+  updateLists();
+  if (focused && fieldName) {
+    // A re-render (a sync, another device's change) must never disturb what you are typing: keep the text and the caret.
+    // The row's key may have changed meanwhile (a task gets its ID on first action), so fall back to the open task.
+    const field = `[data-field="${fieldName}"]`;
+    const again = kept ?? document.querySelector(`.task[data-key="${CSS.escape(focused)}"] ${field}`)
+      ?? (openKey ? document.querySelector(`.task[data-key="${CSS.escape(openKey)}"] ${field}`) : null);
+    if (again) {
+      again.focus({ preventScroll: true });
+      if (caret) try { again.setSelectionRange(...caret); } catch {}
+    }
+  } else if (focused) focusTask(focused, false, true);
+}
+
+// Typeahead for @ tags, from what the file already uses.
+function updateLists() {
+  const counts = {};
+  for (const name of ['Claude', 'ChatGPT', 'Codex', 'Pi']) counts[name] = 0.5;
+  for (const i of items) for (const m of i.mentions || []) counts[m] = (counts[m] || 0) + 1;
+  const names = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([n]) => n);
+  const ml = $('mention-list');
+  if (ml.dataset.sig !== names.join()) { ml.dataset.sig = names.join(); ml.replaceChildren(...names.map((n) => { const o = element('option'); o.value = n; return o; })); }
+}
+
+function focusTask(key, scroll = true, quiet = false) {
+  const row = document.querySelector(`.task[data-key="${CSS.escape(key)}"]`);
+  if (!row) return;
+  row.focus({ preventScroll: true });
+  if (scroll && !quiet) row.scrollIntoView({ block: 'nearest', behavior: motion() ? 'smooth' : 'auto' });
+}
+
+function markSelected() {
+  for (const row of document.querySelectorAll('.task')) row.setAttribute('aria-selected', String(row.dataset.key === selectedKey));
+}
+
+function visibleRows() { return [...document.querySelectorAll('#content .task')]; }
+
+function moveSelection(delta) {
+  const rows = visibleRows();
+  if (!rows.length) return;
+  const index = rows.findIndex((r) => r.dataset.key === selectedKey);
+  const next = rows[Math.max(0, Math.min(rows.length - 1, index < 0 ? 0 : index + delta))];
+  selectedKey = next.dataset.key;
+  markSelected();
+  next.focus({ preventScroll: true });
+  next.scrollIntoView({ block: 'nearest' });
+}
+
+function selected() { return items.find((i) => keyOf(i) === selectedKey) ?? (ghosts.has(selectedKey) && items.find((i) => i.id === selectedKey)); }
+
+// ------------------------------------------------------------------ keyboard
+
+document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || document.querySelector('dialog[open]') || e.target.closest('input, textarea, select')) {
+    if (e.key === 'Escape' && e.target.id === 'search') return;
+    return;
+  }
+  if (e.ctrlKey || e.metaKey) return;
+  const item = selected();
+  const key = e.key;
+  const row = item && document.querySelector(`#content .task[data-key="${CSS.escape(keyOf(item))}"]`);
+  if (e.altKey && (key === 'ArrowUp' || key === 'ArrowDown') && row?.parentElement.querySelector('.handle')) {
+    e.preventDefault();
+    const [rows, index] = spotOf(item);
+    const at = index + (key === 'ArrowUp' ? -1 : 1);
+    if (at >= 0 && at <= rows.length) place(item, rows, at);
+    return;
+  }
+  if (e.altKey) return;
+  const map = {
+    j: () => moveSelection(1), ArrowDown: () => moveSelection(1), k: () => moveSelection(-1), ArrowUp: () => moveSelection(-1),
+    n: () => openCapture(), a: () => openCapture(), '/': () => $('search').focus(), '?': () => $('help').showModal(),
+    u: () => undo(), c: () => { ghosts.clear(); render(); },
+    1: () => go('#/today'), 2: () => go('#/queue'), 3: () => go('#/inbox'), 4: () => go('#/agents'), 5: () => go('#/done'),
+    Escape: () => { if (openKey) { const k = openKey; commitDraft(k); openKey = editingKey = undefined; render(); focusTask(k); } },
+  };
+  const itemMap = item ? {
+    x: () => complete(item), ' ': () => complete(item), Enter: () => toggleOpen(keyOf(item)),
+    e: () => (openKey === keyOf(item) ? startEditing(keyOf(item)) : toggleOpen(keyOf(item), 'text')),
+    s: () => { if (isOpen(item)) { rememberGhost(item); act('skip', item, { reason: '', tag: 'SKIP' }, 'Skipped'); } },
+    d: () => openKey !== keyOf(item) && toggleOpen(keyOf(item), 'date'),
+    t: () => (isOpen(item) || ghosts.has(keyOf(item))) && toTop(item),
+    '>': () => isOpen(item) && setState(item, item.state === '>' ? ' ' : '>'),
+    '.': () => isOpen(item) && setState(item, item.state === '.' ? ' ' : '.'),
+  } : {};
+  const fn = itemMap[key] || map[key];
+  if (fn) { e.preventDefault(); fn(); }
+});
+
+// ------------------------------------------------------------------ toast, theme, settings, push
+
+function toast(message, undoTarget) {
+  $('toast').hidden = false;
+  $('toast').firstChild.textContent = message;
+  toastUndo = undoTarget;
+  $('toast-undo').hidden = !undoTarget;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, undoTarget ? 6000 : 2500);
+}
+$('toast-undo').onclick = () => { $('toast').hidden = true; void undo(toastUndo); };
+
+const showTheme = (theme) => { $('theme').title = $('theme').ariaLabel = `Theme: ${window.theme.names[theme]} (change)`; };
+showTheme(window.theme.get());
+$('theme').onclick = () => { const theme = window.theme.next(); showTheme(theme); toast(`Theme: ${window.theme.names[theme]}`); };
+const showDevice = () => { $('device-name-current').textContent = deviceName() || 'Not named'; };
+void initializeDevice().then(showDevice);
+addEventListener('device-name-changed', showDevice);
+$('rename-device').onclick = () => openDeviceNameDialog();
+
+$('open-settings').onclick = async () => {
+  const prefs = local.state?.prefs || {};
+  for (const input of document.querySelectorAll('[data-pref]')) {
+    if (input.type === 'checkbox') input.checked = !!prefs[input.dataset.pref];
+    else input.value = prefs[input.dataset.pref] || '';
+  }
+  $('settings').showModal();
+  await showPushStatus();
+};
+for (const input of document.querySelectorAll('[data-pref]')) {
+  input.onchange = () => act('prefs', null, { prefs: { [input.dataset.pref]: input.type === 'checkbox' ? input.checked : input.value } });
+}
+
+async function showPushStatus() {
+  const status = $('push-status');
+  if (!('PushManager' in window) || !navigator.serviceWorker) { status.textContent = 'This browser does not support push notifications.'; return; }
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  status.textContent = Notification.permission === 'denied' ? 'Notifications are blocked for this site in browser settings.' :
+    sub ? 'Enabled on this device.' : 'Not enabled on this device.';
+  $('push-enable').textContent = sub ? 'Re-register this device' : 'Enable on this device';
+  $('push-disable').hidden = !sub;
+}
+
+$('push-disable').onclick = async () => {
+  try {
+    const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+    if (sub) { await postJSON('push/unsubscribe', { endpoint: sub.endpoint }); await sub.unsubscribe(); }
+    toast('Notifications off on this device');
+  } catch (error) { toast(`Could not turn off: ${error.message}`); }
+  await showPushStatus();
+};
+
+$('push-enable').onclick = async () => {
+  try {
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') throw new Error('Permission not granted');
+    const { key } = await getJSON('push/key');
+    const reg = await navigator.serviceWorker.ready;
+    const raw = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/') + '=='.slice(0, (4 - key.length % 4) % 4)), (c) => c.charCodeAt(0));
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
+    await postJSON('push/subscribe', { subscription: sub.toJSON(), name: deviceName() });
+    toast('Notifications enabled');
+  } catch (error) {
+    toast(`Could not enable: ${error.message}`);
+  }
+  await showPushStatus();
+};
+$('push-test').onclick = async () => {
+  try { const r = await postJSON('push/test', {}); toast(r.devices ? `Test sent to ${r.devices} device(s)` : 'No devices registered'); } catch (error) { toast(error.message); }
+};
+
+// ------------------------------------------------------------------ start
+
+(async () => {
+  local = (await db()) ?? empty();
+  // Android share target: text and URLs arrive as query parameters.
+  const shared = new URLSearchParams(location.search);
+  const sharedText = ['title', 'text', 'url'].map((k) => shared.get(k)).filter(Boolean);
+  if (sharedText.length) {
+    history.replaceState(null, '', location.pathname + '#/inbox');
+    openCapture([...new Set(sharedText)].join(' '), 'inbox');
+  }
+  const r = route();
+  if (r.view === 'done' && r.params.get('f')) doneFilter = r.params.get('f');
+  render();
+  if (r.view === 't' && local.state) openTask(r.arg);
+  // The "Add a task" app shortcut.
+  if (r.params.get('add')) { history.replaceState(null, '', location.pathname + '#/' + r.view); openCapture(); }
+  await runSync();
+  if (r.view === 't') openTask(r.arg);
+})();

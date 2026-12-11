@@ -1,0 +1,100 @@
+// Local first: every action lands in IndexedDB before anything else, then syncs as idempotent operations.
+// The server answers each operation (applied, noop, conflict…) and returns the file as it now is.
+import { documentStore } from '/shared/idb.js';
+import { deviceNameForSync } from '/shared/device.js';
+
+export const db = (update) => access('todo', update);
+const access = documentStore('personal-apps-todo');
+const api = '/todo/api/';
+const signal = typeof BroadcastChannel === 'function' ? new BroadcastChannel('todo') : null;
+export const empty = () => ({ state: null, etag: '', outbox: [], failed: [], undo: [], syncedAt: 0 });
+
+async function request(url, options = {}) {
+  const response = await fetch(url, { ...options, cache: 'no-store', signal: AbortSignal.timeout(20000) });
+  if (!response.ok && response.status !== 304) {
+    const message = await response.json().catch(() => null);
+    throw Object.assign(new Error(message?.error || `Server returned ${response.status}`), { server: response.status < 500 });
+  }
+  return response;
+}
+
+async function push(force) {
+  for (let round = 0; round < 20; round++) {
+    const local = await db();
+    const batch = local.outbox.slice(0, 50);
+    if (!batch.length) return;
+    const response = await request(api + 'ops', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ops: batch, ...await deviceNameForSync() }),
+    });
+    const { results } = await response.json();
+    const byId = new Map(results.map((r) => [r.id, r]));
+    await db((latest) => {
+      const failed = [...latest.failed];
+      const outbox = latest.outbox.filter((op) => {
+        const result = byId.get(op.id);
+        if (!result || result.status === 'retry') return true;
+        if (!['applied', 'noop'].includes(result.status)) failed.push({ op, error: result.error || result.status, time: Date.now() });
+        return false;
+      });
+      const undo = latest.undo.map((u) => byId.has(u.op) ? { ...u, acked: byId.get(u.op).status } : u);
+      return { ...latest, outbox, failed: failed.slice(-30), undo };
+    });
+    if (results.some((r) => r.status === 'retry')) throw new Error('The file is busy; retrying');
+  }
+}
+
+async function pull() {
+  const local = await db();
+  const response = await request(api + 'state', { headers: local.etag ? { 'If-None-Match': local.etag } : {} });
+  if (response.status === 304) return false;
+  const state = await response.json();
+  await db((latest) => ({ ...latest, state, etag: response.headers.get('ETag') || '' }));
+  return true;
+}
+
+let running;
+export function sync(force = false) {
+  const work = async () => {
+    await db((state) => state ?? empty());
+    try {
+      await push(force);
+      await pull();
+      await db((state) => ({ ...state, syncedAt: Date.now() }));
+    } finally {
+      signal?.postMessage('sync');
+    }
+  };
+  running ??= (navigator.locks ? navigator.locks.request('todo-sync', work) : work()).finally(() => { running = undefined; });
+  return running;
+}
+
+// Long poll: resolves when the server's version differs from ours, or after about 25 s.
+export async function waitForChange(version) {
+  const response = await fetch(`${api}wait?v=${encodeURIComponent(version || '')}`, { cache: 'no-store', signal: AbortSignal.timeout(35000) });
+  if (!response.ok) throw new Error(`wait ${response.status}`);
+  return (await response.json()).v;
+}
+
+export function onRemoteSync(callback) {
+  signal?.addEventListener('message', callback);
+}
+
+export async function history(task) {
+  const response = await request(`${api}history?task=${encodeURIComponent(task)}`);
+  return (await response.json()).history;
+}
+
+export async function searchArchive(q) {
+  const response = await request(`${api}search?q=${encodeURIComponent(q)}`);
+  return (await response.json()).items;
+}
+
+export async function postJSON(path, body) {
+  const response = await request(api + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return response.json();
+}
+
+export async function getJSON(path) {
+  return (await request(api + path)).json();
+}

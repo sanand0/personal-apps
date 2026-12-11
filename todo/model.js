@@ -1,0 +1,314 @@
+// Pure functions: the server's items plus this device's unsynced operations give what the screen shows.
+// No DOM here, so tests can run in Node.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DATE = '(\\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\\d{4})';
+export const OPEN = new Set([' ', '>', '.']);
+
+export const fmtDate = (iso) => { const [y, m, d] = iso.split('-').map(Number); return `${String(d).padStart(2, '0')} ${MONTHS[m - 1]} ${y}`; };
+export const isoDate = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+export const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return isoDate(d); };
+export const daysBetween = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 864e5);
+
+export function newId() {
+  const alphabet = 'abcdefghijkmnpqrstuvwxyz23456789';
+  return Array.from(crypto.getRandomValues(new Uint8Array(6)), (n) => alphabet[n % alphabet.length]).join('');
+}
+export const opId = () => `${Date.now().toString(36)}-${newId()}${newId()}`;
+
+export const isOpen = (item) => OPEN.has(item.state) && !item.skip && ['queue', 'inbox', 'suggested'].includes(item.section);
+export const keyOf = (item) => item.id || 'fp:' + item.fp;
+
+// What the editor shows: the first line without its box, then details relative to the item.
+export function source(item) {
+  const pad = ' '.repeat((item.indent ?? 2) + 2);
+  const body = (item.body || '').split('\n').map((line) => line.startsWith(pad) ? line.slice(pad.length) : line.trimStart()).join('\n').replace(/\n+$/, '');
+  return item.text + (body.trim() ? '\n' + body : '');
+}
+
+// The leading "P2: By 11 Dec 2026? " prefix is shown as pills; the rest of the text stays verbatim.
+export function displayText(item) {
+  let text = item.text;
+  if (item.skip) text = text.replace(/^#(SKIP|DROP|Drop|Skip)\b[ :]*/, '').replace(item.reason ? item.reason : '\u0000', '').replace(/^\.\s*/, '');
+  text = text.replace(/^P[0-3]:\s+/, '');
+  text = text.replace(new RegExp(`^(?:[^\\w\\s]{1,3} )?${DATE}\\.\\s*`), (m) => m.match(/^[^\w\s]{1,3} /)?.[0] ?? '');
+  text = text.replace(new RegExp(`^(?:On|By) ${DATE}(?: \\d{1,2}(?::\\d{2})?\\s?(?:am|pm)?)?\\??\\.?\\s*`, 'i'), '');
+  text = text.replace(new RegExp(`^(?:On|By) ${DATE}(?: \\d{1,2}(?::\\d{2})?)?\\??\\.?\\s*`, 'i'), '');
+  return text.trim() || item.text;
+}
+
+// "#SKIP reason. " + "P1: " + one leading date phrase + the rest. Mirrors the server's split_prefix.
+const DATE_PHRASE = new RegExp(`^(?:([^\\w\\s]{1,3}) )?(?:(?:On|By) )?${DATE}(?:,? (?:at )?\\d{1,2}(?::\\d{2})?\\s?(?:am|pm)?)?\\??\\.?\\s*`, 'i');
+export function splitPrefix(text) {
+  let body = text.trim(), skip = '', pri = '', date = '', emoji = '';
+  const sk = body.match(/^#(SKIP|DROP|Drop|Skip)\b[ :]*/);
+  if (sk) {
+    const after = body.slice(sk[0].length);
+    const lead = after.search(new RegExp(`(?:^|(?<=\\s))(?:P[0-3]: |(?:[^\\w\\s]{1,3} )?${DATE}\\.|By |On |@)`));
+    const cut = sk[0].length + (lead < 0 ? 0 : lead);
+    skip = body.slice(0, cut); body = body.slice(cut);
+  }
+  const p = body.match(/^P[0-3]: /);
+  if (p) { pri = p[0]; body = body.slice(pri.length); }
+  const d = body.match(DATE_PHRASE);
+  if (d && d[0]) { date = d[0]; emoji = d[1] ? d[1] + ' ' : ''; body = body.slice(d[0].length); }
+  return { skip, pri, date, emoji, rest: body };
+}
+
+const fmtPhrase = (kind, iso, at, estimated) => kind === 'on' ? `On ${fmtDate(iso)}${at ? ' ' + at : ''}. ` : `By ${fmtDate(iso)}${estimated ? '?' : '.'} `;
+
+export function setDue(text, { kind, date, at, estimated, captured }) {
+  const s = splitPrefix(text);
+  let rest = s.rest.replace(new RegExp(`\\bOn ${DATE}(?:,? (?:at )?\\d{1,2}(?::\\d{2})?\\s?(?:am|pm)?)?\\.?`, 'i'), '')
+    .replace(new RegExp(`\\bBy ${DATE}\\??\\.?`), '').replace(/\s{2,}/g, ' ').trim();
+  const phrase = kind && date ? fmtPhrase(kind, date, at, estimated) : captured ? `${fmtDate(captured)}. ` : '';
+  return s.skip + s.pri + s.emoji + phrase + rest;
+}
+
+export function setPriority(text, priority) {
+  const s = splitPrefix(text);
+  return s.skip + (priority == null ? '' : `P${priority}: `) + s.date + s.rest;
+}
+
+export function setMention(text, { add, remove }) {
+  const s = splitPrefix(text);
+  let body = s.pri + s.date + s.rest;
+  if (remove) body = body.replace(new RegExp(`\\s?(?<![\\w/.])@${remove}\\b`), '').trim();
+  if (add && !new RegExp(`(?<![\\w/.])@${add}\\b`).test(body)) {
+    const head = s.pri + s.date;
+    body = head + `@${add} ` + body.slice(head.length);
+  }
+  return s.skip + body;
+}
+
+// The date a task was captured, if its text still says.
+export function capturedOf(text) {
+  const s = splitPrefix(text);
+  const m = s.date.match(new RegExp(`^(?:[^\\w\\s]{1,3} )?${DATE}\\.`));
+  return m ? `${m[3]}-${String(MONTHS.indexOf(m[2]) + 1).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}` : null;
+}
+
+// An inline "#RESULT what came of it" at the end of the task line: like #SKIP's reason, but for finished tasks.
+// (Agents put theirs on a detail line instead; those are left alone.)
+const RESULT_RE = /\s*#RESULT\b:?\s*(.*)$/;
+export const resultOf = (text) => text.match(RESULT_RE)?.[1].trim() ?? '';
+export const setResult = (text, value) => text.replace(RESULT_RE, '') + (value.trim() ? ` #RESULT ${value.trim()}` : '');
+
+export function ref(item, rev) {
+  return { id: item.id || undefined, fp: item.fp, text: item.text, base: rev, line: item.line };
+}
+
+// Apply this device's unsynced operations to a copy of the server's items, approximately, for display.
+export function project(state, outbox, today) {
+  if (!state) return [];
+  let items = state.items.map((item) => ({ ...item }));
+  const find = (r) => items.find((i) => (r.id && i.id === r.id) || (!r.id && i.fp === r.fp)) ?? items.find((i) => r.fp && i.fp === r.fp);
+  // An undone operation still waiting to be sent shows as if it never happened.
+  const undone = new Set(outbox.filter((o) => o.type === 'undo').map((o) => o.target));
+  for (const op of outbox) {
+    if (undone.has(op.id)) continue;
+    const item = op.task && find(op.task);
+    if (op.task?.id && item && !item.id) item.id = op.task.id;
+    const mark = (i) => { i.pending = true; };
+    switch (op.type) {
+      case 'add': {
+        const text = op.new.text.split('\n')[0];
+        const body = op.new.text.split('\n').slice(1).map((l) => '    ' + l).join('\n');
+        const added = { id: op.new.id, fp: op.new.id, key: op.new.id, state: op.new.state ?? ' ', text, body, section: op.new.section,
+          group: op.new.section, month: '', line: 0, indent: 2, pending: true, ...parseMeta(text) };
+        const at = items.findIndex((i) => i.section === op.new.section && isOpen(i));
+        items.splice(at < 0 ? 0 : at, 0, added);
+        break;
+      }
+      case 'state':
+        if (!item) break;
+        mark(item);
+        if (op.to === 'x') { item.from = item.section; item.state = 'x'; item.section = 'done'; item.done = today; delete item.skip; }
+        else if (item.section === 'done' || item.skip) { item.state = op.to; item.section = item.from || 'queue'; delete item.skip; delete item.done; place(items, item, op.after_key); }
+        else item.state = op.to;
+        break;
+      case 'undo': {
+        // A quick reversal of a change the server already has: show the state from before it until the server answers.
+        const r = op.restore;
+        if (!item || !r) break;
+        mark(item);
+        item.state = r.state;
+        item.section = r.section;
+        if (r.skip) { item.skip = r.skip; item.reason = r.reason || ''; } else { delete item.skip; delete item.reason; }
+        if (r.done) item.done = r.done; else delete item.done;
+        break;
+      }
+      case 'skip': case 'reject':
+        if (!item) break;
+        mark(item);
+        if (!item.skip) { item.from = item.section; item.section = 'done'; item.done = today; }
+        item.skip = item.skip || op.tag || 'SKIP'; item.reason = op.reason || '';
+        break;
+      case 'unskip':
+        if (!item) break;
+        mark(item); delete item.skip; item.section = item.from || 'queue'; delete item.done; place(items, item, op.after_key);
+        break;
+      case 'edit':
+        if (!item) break;
+        mark(item); {
+          const [first, ...rest] = op.text.split('\n');
+          item.text = first; item.body = rest.map((l) => '    ' + l).join('\n') + (rest.length ? '\n' : '');
+          Object.assign(item, clearMeta(item), parseMeta(first));
+        }
+        break;
+      case 'move':
+        if (!item) break;
+        mark(item); item.section = op.section || item.section;
+        items = items.filter((i) => i !== item);
+        if (op.before) { const t = find(op.before); items.splice(t ? items.indexOf(t) : 0, 0, item); }
+        else if (op.after) { const t = find(op.after); items.splice(t ? items.indexOf(t) + 1 : 0, 0, item); }
+        else { const at = items.findIndex((i) => i.section === item.section && isOpen(i)); items.splice(at < 0 ? 0 : at, 0, item); }
+        break;
+      case 'due': case 'priority': case 'mention':
+        if (!item) break;
+        mark(item);
+        item.text = op.type === 'due' ? setDue(item.text, { ...op, captured: item.captured || capturedOf(item.text) })
+          : op.type === 'priority' ? setPriority(item.text, op.priority) : setMention(item.text, op);
+        Object.assign(item, clearMeta(item), parseMeta(item.text));
+        break;
+      case 'schedule':
+        if (!item) break;
+        mark(item); item.on = op.on || undefined; item.at = op.at || undefined;
+        break;
+      case 'deadline':
+        if (!item) break;
+        mark(item); item.by = op.by || undefined; item.estimated = !!op.estimated;
+        break;
+      case 'delegate':
+        if (!item) break;
+        mark(item); item.agents = op.agent ? [op.agent] : [];
+        break;
+      case 'keep':
+        if (!item) break;
+        mark(item); item.tags = [...(item.tags || []), 'KEEP']; delete item.expired;
+        break;
+      case 'accept':
+        if (!item) break;
+        mark(item); item.section = 'queue'; moveTop(items, item);
+        break;
+      case 'delete':
+        if (item) items = items.filter((i) => i !== item);
+        break;
+      default:
+    }
+  }
+  return items;
+}
+
+// A reopened task goes back next to the task it followed, as the server does; else to the top.
+function place(items, item, afterKey) {
+  const index = items.indexOf(item);
+  items.splice(index, 1);
+  const anchor = afterKey ? items.findIndex((i) => (i.id || 'fp:' + i.fp) === afterKey) : -1;
+  if (anchor >= 0) { items.splice(anchor + 1, 0, item); return; }
+  const at = items.findIndex((i) => i.section === item.section && isOpen(i));
+  items.splice(at < 0 ? 0 : at, 0, item);
+}
+
+function moveTop(items, item) {
+  const index = items.indexOf(item);
+  items.splice(index, 1);
+  const at = items.findIndex((i) => i.section === item.section && isOpen(i));
+  items.splice(at < 0 ? 0 : at, 0, item);
+}
+
+function clearMeta(item) {
+  return { priority: undefined, by: undefined, on: undefined, at: undefined, estimated: undefined, captured: undefined, agents: undefined, tags: undefined, mentions: undefined, prep: undefined };
+}
+
+// Enough of the server's parser to show pills before the server answers.
+export function parseMeta(text) {
+  const meta = {};
+  const p = text.match(/^P([0-3]):\s/);
+  if (p) meta.priority = Number(p[1]);
+  const toIso = (d, m, y) => `${y}-${String(MONTHS.indexOf(m) + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const on = text.match(new RegExp(`\\bOn ${DATE}(?: (\\d{1,2}:\\d{2}))?`, 'i'));
+  if (on) { meta.on = toIso(on[1], on[2], on[3]); if (on[4]) meta.at = on[4].padStart(5, '0'); }
+  const by = text.match(new RegExp(`\\bBy ${DATE}(\\?)?`));
+  if (by) { meta.by = toIso(by[1], by[2], by[3]); if (by[4]) meta.estimated = true; }
+  const cap = text.match(new RegExp(`^(?:P[0-3]: )?(?:[^\\w\\s]{1,3} )?${DATE}\\.`));
+  if (cap) meta.captured = toIso(cap[1], cap[2], cap[3]);
+  const tags = [...text.matchAll(/(?<![\w/#&])#([A-Za-z][\w-]*)/g)].map((m) => m[1]);
+  if (tags.length) meta.tags = [...new Set(tags)].sort();
+  const agents = [...text.matchAll(/(?<![\w/.])@(Codex|Claude|ChatGPT)\b/g)].map((m) => m[1]);
+  if (agents.length) meta.agents = [...new Set(agents)].sort();
+  const mentions = [...text.matchAll(/(?<![\w/.])@([A-Za-z][\w-]*)/g)].map((m) => m[1]);
+  if (mentions.length) meta.mentions = [...new Set(mentions)].sort();
+  if (meta.tags?.includes('PREP')) meta.prep = true;
+  return meta;
+}
+
+// Capture: add today's date unless the text already starts with a date, a priority or On/By.
+export function withCaptureDate(text, today) {
+  const first = text.trimStart();
+  if (new RegExp(`^(?:P[0-3]: |On |By |${DATE})`).test(first)) return first;
+  return `${fmtDate(today)}. ${first}`;
+}
+
+// Split pasted Markdown into separate items; nested lines stay with their parent as details.
+export function splitCapture(text) {
+  const rows = text.replace(/\r\n/g, '\n').replace(/^\n+|\n+$/g, '').split('\n');
+  const bullet = /^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[[ xX.>]\]\s+)?(.*)$/;
+  const bullets = rows.filter((r) => bullet.test(r));
+  if (!bullets.length) return text.trim() ? [text.trim()] : [];
+  const base = Math.min(...bullets.map((r) => r.match(/^\s*/)[0].length));
+  const items = [];
+  let current = null;
+  for (const r of rows) {
+    if (!r.trim()) { current?.push(''); continue; }
+    const m = r.match(bullet);
+    const indent = r.match(/^\s*/)[0].length;
+    if (m && indent === base) items.push(current = [m[2]]);
+    else if (!current) items.push(current = [r.trim()]);
+    else current.push(indent >= base ? r.slice(base) : r.trim());
+  }
+  return items.map((lines) => lines.join('\n').trimEnd()).filter(Boolean);
+}
+
+// Urgency of a date commitment, for pills and Today.
+export function dueState(item, today) {
+  if (!item.by) return null;
+  const days = daysBetween(today, item.by);
+  if (days < 0) return item.estimated ? 'late-est' : 'overdue';
+  if (days <= 2) return item.estimated ? 'soon-est' : 'soon';
+  return 'later';
+}
+
+export function relDay(iso, today) {
+  const d = daysBetween(today, iso);
+  if (d === 0) return 'today';
+  if (d === 1) return 'tomorrow';
+  if (d === -1) return 'yesterday';
+  if (d < 0 && d > -7) return `${-d}d ago`;
+  if (d > 0 && d < 7) return new Date(iso + 'T12:00:00').toLocaleDateString([], { weekday: 'short' });
+  return fmtDate(iso).replace(/ \d{4}$/, (y) => (iso.slice(0, 4) === today.slice(0, 4) ? '' : y));
+}
+
+const SORTS = {
+  priority: (a, b) => (a.priority ?? 1.5) - (b.priority ?? 1.5),
+  due: (a, b) => (a.by || a.on || '9999').localeCompare(b.by || b.on || '9999'),
+  newest: (a, b) => (b.captured || '').localeCompare(a.captured || ''),
+};
+
+export function filterSort(items, { chips = [], sort = 'manual', today }) {
+  let out = items.filter((item) => chips.every((chip) => {
+    if (chip === 'urgent') return item.priority != null && item.priority <= 1;
+    if (chip === 'dated') return item.by || item.on;
+    if (chip === 'overdue') return item.by && item.by < today;
+    if (chip.startsWith('@')) return (item.agents || []).includes(chip.slice(1));
+    if (chip.startsWith('#')) return (item.tags || []).includes(chip.slice(1));
+    if (chip === 'mine') return item.priority == null;
+    return true;
+  }));
+  if (SORTS[sort]) out = [...out].sort(SORTS[sort]);
+  return out;
+}
+
+export function matches(item, words) {
+  const hay = (item.text + ' ' + (item.body || '')).toLowerCase();
+  return words.every((w) => hay.includes(w));
+}

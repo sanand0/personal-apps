@@ -1,12 +1,13 @@
 # Personal Apps
 
-Private tools on Plutonium. Chats reads and plays AI conversations. Swipe records decisions from a deck you can use offline.
+Private tools on Plutonium. Chats reads and plays AI conversations. Swipe records decisions from a deck you can use offline. TODO manages `~/Dropbox/notes/@todo.md` from the phone and lets agents work its queue.
 
 | URL | Service |
 | --- | --- |
 | [Anand's Apps](https://plutonium.tail87dc61.ts.net/) | Launcher, with redirects to the app origins |
 | [Files](https://plutonium.tail87dc61.ts.net/~/) | Direct Tailscale Serve home-directory mount |
 | [Chats](https://plutonium.tail87dc61.ts.net:8443/chats/) | Search, read and listen to AI conversations |
+| [TODO](https://plutonium.tail87dc61.ts.net:8443/todo/) | Tasks, reminders, habits, checklists and agent work on @todo.md |
 | [Swipe](https://plutonium.tail87dc61.ts.net:8443/swipe/) | Decide, comment and review |
 | [Tailrun](https://plutonium.tail87dc61.ts.net:10000/tailrun/) | Existing command runner on its own origin |
 
@@ -14,17 +15,27 @@ The existing loopback Python server on Plutonium port 8768 handles the launcher 
 
 ## Edit the launcher
 
-Edit the JSON inside the `shortcuts` element in [home/index.html](home/index.html), then `just deploy`. Reorder groups and shortcuts by moving their JSON entries. Each shortcut needs `name` and `url`. Optional `icon` values are `chats`, `swipe`, `terminal` and `folder`. A group with icons or descriptions uses cards. URLs can be relative paths or full HTTP(S) URLs.
+Edit the JSON inside the `shortcuts` element in [home/index.html](home/index.html), then `just deploy`. Reorder groups and shortcuts by moving their JSON entries. Each shortcut needs `name` and `url`. Optional `icon` values are `chats`, `todo`, `swipe`, `terminal` and `folder`. A group with icons or descriptions uses cards. URLs can be relative paths or full HTTP(S) URLs.
 
 The launcher's origin also serves the file viewer (`home/view.*`): `/view?f=/~/path#L10-L20` shows a text file from the `/~/` mount with line numbers, light syntax colour and highlighted lines (click a number to link it, Shift+click for a range). It sits on the mount's own origin, so it fetches files without CORS, and refuses anything outside `/~/`.
 
 The launcher ships with each release like every other file. For a quick fix without a deploy, edit `C:\code\personal-apps.live\home\index.html` on Plutonium: the server reads it on each request, but the next deploy replaces it with the Git copy.
 
+## TODO
+
+The app edits `~/Dropbox/notes/@todo.md` in place: an unchanged file round-trips byte for byte, and each action changes only the lines it must. Tap the circle to complete a task: it strikes through where it is and leaves on reload or on Clear completed. Changes sync at once; changing a state back within five seconds leaves no history, and unchecking within five minutes restores it exactly. A tap opens the task in place, with state, skip reason, a #RESULT, one date (a reminder or a deadline, maybe estimated), priority and any @tag. Click its text again to edit it; clicking outside saves and closes. Swipe right to complete, left to set a date. In Your order, any row drags by its handle (or Alt+↑/↓), including one you just started or finished: an open task moves in the file, while a done or skipped one, already in the Done log, moves only on screen and reopens where you put it. Top works the same way. The + button captures: Enter adds and keeps the keyboard open, and a pasted list adds one task per item. Share to TODO from Android to capture into Inbox. Views: Today (overdue, due, reminders, tasks in progress, habits, agent results), Queue, Inbox, Agents and Done, plus Suggested, Lists (checklists, weekly tasks, agent queue) and Notifications from the menu. Search covers the archive. Press ? for keys.
+
+Everything works offline: actions go to IndexedDB first and sync in order, and each is idempotent. The server notices a stale editor save, a Dropbox conflicted copy or a shrunken file and asks before going on. It never discards silently. Reminders (`On DATE [HH:MM].`), important deadlines and agent runs send Web Push notifications (Settings → Enable), with discreet lock-screen text by default.
+
+Agents use `todo/todo.py` (JSON CLI). `todo/dispatch.py` runs accepted `@Claude`/`@Codex` tasks with enforced tool limits and leaves results for review. `todo/gtasks.py` imports Google Tasks read-only. Grammar, states, identity, the API, permissions and recovery are in [todo/AGENTS.md](todo/AGENTS.md).
+
+Data: `~/.local/share/ai-chat-viewer/todo/` on Plutonium holds the journal (`journal-YYYY-MM.jsonl`), file snapshots and agent results. It stays out of Dropbox: Plutonium is its only writer and nothing else reads it, so syncing would only churn. `@todo.md` itself stays in Dropbox. The deploy moved the old `~/Dropbox/Apps/todo/` there once and rewrote result links (`deploy/move_todo_data.py`); a rollback to an older release moves it back. The Google Tasks import ledger lives at the same path on Graphene, where `gtasks.py` runs. Push keys and subscriptions stay in the server's private cache.
+
 ## Swipe
 
-Swipe right or press Right for the next decision; swipe left or press Left to go back. While you drag, a label names where you are going (Next or Previous) and the matching bottom button lights up once letting go will move. Previous, Next pending and Next sit in a fixed bottom bar, so repeated taps land on the same spot. Tap an option or Equal (between them) to choose, or press 1, 2 or =. Skip (S) sets a decision aside without choosing; press it again, or Undecide, to return it to pending, and choosing later replaces the skip. Type comments directly under the card; they save when you pause or leave the box, and "Saved" shows in the box. Flag (F) marks a decision to revisit. Undecide clears a choice or a skip. Undo (U, or the toast at the top after each action) reverses your last action on this browser. Press ? for all keys. A card's background shows its status: plain while pending, green once decided, sunken with a dashed border when skipped.
+Swipe right or press Right for the next decision; swipe left or press Left to go back. While you drag, a label names where you are going (Next or Previous) and the matching bottom button lights up once letting go will move. Previous, Next pending and Next sit in a fixed bottom bar, so repeated taps land on the same spot. Tap an option or Equal (between them) to choose, or press 1, 2 or =. Skip (S, or the button under the choices) sets a decision aside without choosing; press S again, or Undecide, to return it to pending, and choosing later replaces the skip. Type comments directly under the card; they save when you pause or leave the box, and "Saved" shows in the box. Undecide clears a choice or a skip. Undo (U, or the toast at the top after each action) reverses your last action on this browser. Press ? for all keys. A card's background shows its status: plain while pending, green once decided, sunken with a dashed border when skipped.
 
-The header holds the Cards and History icons, the category picker, the sync dot, the theme and the launcher. Below it, the filter chips show counts and narrow both Cards and History: **Pending** (neither decided nor skipped), **Last hour** (decided or skipped in the last 60 minutes), **Flagged** and **All**. Decided cards drop out of Pending as you move on, and Last hour brings back what you just decided. A card you act on or jump to stays in view even when the filter no longer includes it; switching filters moves to the next card the filter includes, or says the view is empty and offers Show all. N jumps to the next pending card. History is a compact list for scanning: each decision you touched, most recent first, with your answer (or Skipped / Undecided), flag, time, the trail of changed choices and your comment. Tap a row to open its card.
+The header holds the Cards and History icons, the category picker, the sync dot, the theme and the launcher. Below it, the filter chips show counts and narrow both Cards and History: **Pending** (neither decided nor skipped), **Last hour** (decided or skipped in the last 60 minutes) and **All**. Decided cards drop out of Pending as you move on, and Last hour brings back what you just decided. A card you act on or jump to stays in view even when the filter no longer includes it; switching filters moves to the next card the filter includes, or says the view is empty and offers Show all. N jumps to the next pending card. History is a compact list for scanning: each decision you touched, most recent first, with your answer (or Skipped / Undecided), time, the trail of changed choices and your comment. Tap a row to open its card.
 
 Every action is saved to IndexedDB before anything else and syncs in the background. The sync dot is green when synced, shows a count while actions wait, and turns hollow offline; its tooltip says when it last synced, and tapping it retries. Open the app online once so the deck is cached before going offline.
 
@@ -121,7 +132,7 @@ just deploy       # normal redeploy: tests, Graphene mirror, Plutonium, Chats sm
 
 ### Roll back
 
-Each install prints its backup path under `C:\code\personal-apps.backups`. Use that exact path from Graphene:
+Each install prints its backup path under `C:\code\personal-apps.backups` and keeps the newest five. Use that exact path from Graphene:
 
 ```sh
 ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.live/deploy/plutonium.ps1 -Mode Rollback -Backup C:/code/personal-apps.backups/<timestamp>'

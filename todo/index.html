@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4efe4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#16181b" media="(prefers-color-scheme: dark)">
+  <script src="/shared/theme.js"></script>
+  <title>TODO</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/shared/theme.css">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1><a href="./" title="TODO home">TODO</a></h1>
+    <label class="search"><span class="sr-only">Search tasks</span>
+      <input id="search" type="search" placeholder="Search all tasks  /" autocomplete="off" enterkeyhint="search"></label>
+    <button type="button" id="sync-status" class="quiet" title="Sync now"></button>
+    <button type="button" id="theme" class="quiet" title="Theme" aria-label="Theme">◐</button>
+    <button type="button" id="open-settings" class="quiet" title="Settings" aria-label="Settings">⚙</button>
+    <a id="home-link" class="quiet" href="/" title="All apps" aria-label="All apps"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M1 1h6v6H1zm8 0h6v6H9zM1 9h6v6H1zm8 0h6v6H9z"/></svg></a>
+  </header>
+  <nav id="tabs" aria-label="Views">
+    <a href="#/today" data-view="today"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.2"/><path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M4.2 15.8l1.7-1.7M14.1 5.9l1.7-1.7"/></svg><span>Today</span><b></b></a>
+    <a href="#/queue" data-view="queue"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h9"/></svg><span>Queue</span><b></b></a>
+    <a href="#/inbox" data-view="inbox"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 11.5 5 4h10l2.5 7.5v4.5h-15zM2.5 11.5h4.5l1 2h4l1-2h4.5"/></svg><span>Inbox</span><b></b></a>
+    <a href="#/agents" data-view="agents"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="6" width="12" height="10" rx="2.5"/><path d="M10 6V3M7.5 11h.01M12.5 11h.01M2 10.5v2M18 10.5v2"/></svg><span>Agents</span><b></b></a>
+    <a href="#/done" data-view="done"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 10.5 4 4 8-9"/></svg><span>Done</span><b></b></a>
+  </nav>
+  <div id="banners" aria-live="polite"></div>
+  <div id="toolbar"></div>
+  <main id="content" tabindex="-1"><p class="empty">Opening your tasks…</p></main>
+  <button type="button" id="add" aria-label="Add a task (N)" title="Add a task (N)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
+
+  <dialog id="capture" aria-labelledby="capture-title">
+    <form method="dialog" id="capture-form">
+      <header><h2 id="capture-title">Add</h2>
+        <div class="seg" role="radiogroup" aria-label="Add to">
+          <button type="button" role="radio" data-section="queue" aria-checked="true">Queue</button>
+          <button type="button" role="radio" data-section="inbox" aria-checked="false">Inbox</button>
+        </div>
+        <button type="button" class="quiet close" data-close aria-label="Close">✕</button></header>
+      <textarea id="capture-text" rows="2" placeholder="What needs doing?" enterkeyhint="enter" autocomplete="off" spellcheck="true"></textarea>
+      <div class="capture-foot">
+        <small id="capture-hint">Enter adds · Shift+Enter new line · paste a list to add several</small>
+        <button type="submit" id="capture-add">Add</button>
+      </div>
+      <ul id="capture-added" aria-label="Just added"></ul>
+    </form>
+  </dialog>
+
+  <dialog id="help" aria-labelledby="help-title">
+    <header><h2 id="help-title">Keyboard</h2><button type="button" class="quiet close" data-close aria-label="Close">✕</button></header>
+    <dl>
+      <dt><kbd>N</kbd></dt><dd>Add a task (stays open for the next one)</dd>
+      <dt><kbd>J</kbd> <kbd>K</kbd> or <kbd>↓</kbd> <kbd>↑</kbd></dt><dd>Next / previous task</dd>
+      <dt><kbd>X</kbd> or <kbd>Space</kbd></dt><dd>Complete / uncheck</dd>
+      <dt><kbd>Enter</kbd> or <kbd>E</kbd></dt><dd>Open the task to edit it in place (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> saves and closes, <kbd>Esc</kbd> discards)</dd>
+      <dt><kbd>&gt;</kbd> <kbd>.</kbd></dt><dd>Started / partly done</dd>
+      <dt><kbd>S</kbd></dt><dd>Skip (add a reason in the open task)</dd>
+      <dt><kbd>D</kbd></dt><dd>Set a date</dd>
+      <dt><kbd>T</kbd></dt><dd>Move to top</dd>
+      <dt><kbd>Alt</kbd>+<kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Move up / down</dd>
+      <dt><kbd>U</kbd></dt><dd>Undo your last action (changing a state back within 5 s leaves no history)</dd>
+      <dt><kbd>/</kbd></dt><dd>Search everything, including the archive</dd>
+      <dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd>Today, Queue, Inbox, Agents, Done</dd>
+      <dt><kbd>C</kbd></dt><dd>Clear completed from view</dd>
+      <dt><kbd>?</kbd></dt><dd>This list</dd>
+    </dl>
+  </dialog>
+
+  <dialog id="settings" aria-labelledby="settings-title">
+    <header><h2 id="settings-title">Settings</h2><button type="button" class="quiet close" data-close aria-label="Close">✕</button></header>
+    <section>
+      <h3>Notifications</h3>
+      <p id="push-status">Not enabled on this device.</p>
+      <div class="row"><button type="button" id="push-enable">Enable on this device</button><button type="button" id="push-test">Send a test</button><button type="button" id="push-disable" hidden>Turn off</button></div>
+      <label><input type="checkbox" data-pref="reminders"> Reminders</label>
+      <label><input type="checkbox" data-pref="deadlines"> Important deadlines (due tomorrow, today, missed)</label>
+      <label><input type="checkbox" data-pref="agents"> Agent results and blockers</label>
+      <label><input type="checkbox" data-pref="discreet"> Discreet lock-screen text</label>
+      <label>Reminder time for dates without a time <input type="time" data-pref="remind_at"></label>
+    </section>
+    <section>
+      <h3>This device</h3>
+      <p class="device"><span>Device name</span> <output id="device-name-current">Not named</output> <button type="button" id="rename-device">Rename</button></p>
+    </section>
+    <section>
+      <h3>More</h3>
+      <p class="links"><a href="#/suggested">Suggested</a> · <a href="#/lists">Checklists &amp; lists</a> · <a href="#/notifications">Notification history</a> · <a href="#/done?f=expired">Expired</a></p>
+    </section>
+  </dialog>
+
+  <datalist id="mention-list"></datalist>
+  <div id="toast" role="status" hidden><span></span><button type="button" id="toast-undo" class="quiet">Undo</button></div>
+</body>
+</html>

@@ -35,6 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from swipe_store import IMAGE_TYPES, JournalError, SwipeStore
+import todo_api
 
 BASE = Path(__file__).resolve().parent
 APP = BASE / 'app'
@@ -73,6 +74,7 @@ def load_config(path: str | None = None) -> dict:
     cfg.setdefault('tailrun_origin', '')
     cfg.setdefault('swipe', '~/Dropbox/Apps/swipe')
     cfg.setdefault('upstreams', [])
+    cfg.setdefault('todo', {})
     cfg.setdefault('dev', False)
     cfg.setdefault('chats_data', '~/Dropbox/Apps/chats' if cfg['host'] == 'plutonium' and not cfg['dev'] else None)
     for key in ('docs', 'www', 'cache', 'db', 'swipe'):
@@ -699,6 +701,7 @@ class Service:
         self.index_gzip = b''
         self.index_etag = ''
         self.swipe = SwipeStore(cfg['swipe'], cfg['cache'] / 'swipe-deck.json')
+        self.todo = todo_api.TodoService(cfg, self.swipe) if cfg['todo'].get('enabled', True) else None
         self.load_app()
 
     def load_app(self):
@@ -715,6 +718,8 @@ class Service:
         self.shared_files = shared = read(SHARED)
         self.app_files = stamped(read(APP))
         self.swipe_files = stamped(read(BASE / 'swipe'))
+        web = ('.html', '.js', '.css', '.svg', '.png', '.webmanifest')
+        self.todo_files = stamped({k: v for k, v in read(BASE / 'todo').items() if k.endswith(web) and '/' not in k})
 
     def refresh_local(self) -> bool:
         entries = {e['id']: e for e in self.indexer.scan()}
@@ -818,7 +823,7 @@ def make_handler(svc: Service):
     home_host = urlsplit(cfg['home_origin']).netloc
     allowed_hosts = {urlsplit(url).netloc for url in (origin, cfg['home_origin']) if url}
     local_hosts = {f'{host}:{cfg["port"]}' for host in ('127.0.0.1', 'localhost', '[::1]')}
-    app_paths = {'chats': origin, 'swipe': origin, 'tailrun': cfg['tailrun_origin']}
+    app_paths = {'chats': origin, 'swipe': origin, 'todo': origin, 'tailrun': cfg['tailrun_origin']}
     # Launcher files on the port-443 origin: its own, plus the shared palette and fonts (nothing else from shared/).
     home_files = {'/': BASE / 'home' / 'index.html', '/home.css': BASE / 'home' / 'style.css',
                   '/home.js': BASE / 'home' / 'app.js', '/icons.svg': BASE / 'home' / 'icons.svg',
@@ -1005,13 +1010,19 @@ def make_handler(svc: Service):
                 return self.device_api('GET')
             if self.headers.get('Host') == home_host:
                 return self.home(url)
-            if path.startswith(('/chats/api/', '/swipe/api/')):
+            if path.startswith('/todo/api/agent/') and svc.todo:
+                return todo_api.route(self, svc.todo, 'GET', path, query) or self.deny(404, 'not found')
+            if path.startswith(('/chats/api/', '/swipe/api/', '/todo/api/')):
                 fetch_site = self.headers.get('Sec-Fetch-Site', 'none')
                 if (fetch_site not in ('same-origin', 'none') or
                         (self.headers.get('Origin') and not self.same_origin())):
                     return self.deny(403, 'cross-origin')
             if path.startswith('/swipe/api/'):
                 return self.swipe_api(path, query)
+            if path.startswith('/todo/api/'):
+                if not svc.todo:
+                    return self.deny(404, 'not found')
+                return todo_api.route(self, svc.todo, 'GET', path, query) or self.deny(404, 'not found')
             if path in ('/chats/api/index', '/chats/api/health'):
                 svc.refresh()
             if path == '/chats/api/index':
@@ -1036,7 +1047,7 @@ def make_handler(svc: Service):
         def home(self, url):
             path = url.path
             group = path.split('/')[1] if path.startswith('/') else ''
-            if group in ('chats', 'swipe') and (path == f'/{group}/api' or path.startswith(f'/{group}/api/')):
+            if group in ('chats', 'swipe', 'todo') and (path == f'/{group}/api' or path.startswith(f'/{group}/api/')):
                 return self.deny(404, 'not found')
             if app_paths.get(group):
                 target = path if path != f'/{group}' else path + '/'
@@ -1056,12 +1067,13 @@ def make_handler(svc: Service):
             if path in ('/', ''):
                 # The launcher, when configured; dev servers have none, so they open Chats.
                 return self.redirect(cfg['home_origin'].rstrip('/') + '/' if cfg['home_origin'] else '/chats/', url)
-            if path in ('/chats', '/swipe'):
+            if path in ('/chats', '/swipe', '/todo'):
                 return self.redirect(path + '/', url)
             if cfg['dev']:
                 svc.load_app()
             _, group, rel = path.split('/', 2) if path.count('/') >= 2 else ('', '', '')
-            files = {'chats': svc.app_files, 'swipe': svc.swipe_files, 'shared': svc.shared_files}.get(group, {})
+            files = {'chats': svc.app_files, 'swipe': svc.swipe_files, 'todo': svc.todo_files,
+                     'shared': svc.shared_files}.get(group, {})
             rel = rel or 'index.html'
             body = files.get(rel)
             if body is None:
@@ -1139,6 +1151,8 @@ def make_handler(svc: Service):
             path = url.path
             if path == '/api/device':
                 return self.device_api('POST')
+            if path.startswith('/todo/api/') and svc.todo and self.headers.get('Host') != home_host:
+                return todo_api.route(self, svc.todo, 'POST', path, parse_qs(url.query)) or self.deny(404, 'not found')
             if self.headers.get('Host') == home_host or path not in ('/chats/api/state', '/swipe/api/events'):
                 return self.deny(404, 'not found')
             if not self.same_origin():
@@ -1191,6 +1205,8 @@ def serve(cfg: dict):
     # /api/index answers 503 and the app keeps showing its cached index. After that, nothing runs until asked.
     server = QuietServer(('127.0.0.1', cfg['port']), make_handler(svc))
     threading.Thread(target=svc.refresh, daemon=True).start()
+    if svc.todo:
+        svc.todo.start()
     log(f'serving http://127.0.0.1:{cfg["port"]} upstreams={[u.url for u in svc.upstreams]}')
     server.serve_forever()
 

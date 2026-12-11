@@ -2,6 +2,9 @@
   <symbol id="chats" viewBox="0 0 24 24">
     <path d="M15 14H7l-4 3V5h12v9Zm3-5h3v12l-4-3h-6v-1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
   </symbol>
+  <symbol id="todo" viewBox="0 0 24 24">
+    <path d="M4 6.5 6 8.5l3.5-4M12 7h8M4 13.5l2 2 3.5-4M12 14h8M5 19.5h3M12 20h8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
   <symbol id="swipe" viewBox="0 0 24 24">
     <path d="m7 4 13 2-2 14L5 18 7 4ZM4 7l-1 9m7-4h6m-3-3 3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
   </symbol>

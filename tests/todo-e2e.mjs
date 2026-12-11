@@ -1,0 +1,377 @@
+// TODO browser tests against a server whose todo.file is a COPY (never the real @todo.md).
+// Usage: node tests/todo-e2e.mjs http://127.0.0.1:8799 /path/to/copy/@todo.md [screenshot-dir]
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+
+const base = process.argv[2] ?? 'http://127.0.0.1:8799';
+const file = process.argv[3];
+const shots = process.argv[4];
+assert(file && !file.includes('Dropbox/notes/@todo.md'), 'pass a copy of @todo.md, not the real file');
+const read = () => readFileSync(file, 'utf8');
+const { webSocketDebuggerUrl } = await (await fetch(process.env.CDP_URL || 'http://localhost:9222/json/version')).json();
+const socket = new WebSocket(webSocketDebuggerUrl);
+await new Promise((resolve) => socket.addEventListener('open', resolve, { once: true }));
+let id = 0;
+const pending = new Map();
+socket.addEventListener('message', ({ data }) => {
+  const message = JSON.parse(data);
+  const request = pending.get(message.id);
+  if (!request) return;
+  pending.delete(message.id);
+  if (message.error) request.reject(new Error(message.error.message));
+  else request.resolve(message.result);
+});
+const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+  pending.set(++id, { resolve, reject });
+  socket.send(JSON.stringify({ id, method, params, sessionId }));
+});
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const strip = (t) => t.replace(/ <!-- id:[a-z0-9]+ -->/g, '');
+// The file is the truth: poll it rather than trusting the sync indicator's timing.
+async function fileUntil(check, label, ms = 15000) {
+  for (let t = 0; t < ms; t += 100) { if (check(read())) return; await delay(100); }
+  throw new Error(label);
+}
+const results = [];
+const step = async (name, fn) => {
+  const t = Date.now();
+  try { await fn(); results.push(`ok   ${name} (${Date.now() - t} ms)`); }
+  catch (error) { results.push(`FAIL ${name}: ${error.message.slice(0, 400)}`); throw error; }
+};
+
+async function device(kind) {
+  const { browserContextId } = await send('Target.createBrowserContext', { disposeOnDetach: true });
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  const call = (method, params) => send(method, params, sessionId);
+  const evaluate = async (expression) => {
+    const result = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    return result.result.value;
+  };
+  const wait = async (expression, label, tries = 150) => {
+    for (let i = 0; i < tries; i++) {
+      if (await evaluate(expression).catch(() => false)) return;
+      await delay(100);
+    }
+    throw new Error(label + ': ' + (await evaluate('document.body.innerText').catch(() => 'page unavailable')).slice(0, 300));
+  };
+  if (kind === 'phone') {
+    await call('Emulation.setDeviceMetricsOverride', { width: 393, height: 852, deviceScaleFactor: 2, mobile: true });
+    await call('Emulation.setTouchEmulationEnabled', { enabled: true });
+  } else {
+    await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  }
+  await call('Network.enable');
+  await call('Page.enable');
+  const go = async (hash = '#/queue') => {
+    await call('Page.navigate', { url: base + '/todo/' + hash });
+    await wait("document.querySelector('#content').children.length > 0 && !document.querySelector('#content').textContent.startsWith('Opening')", 'view renders');
+    await evaluate("document.querySelectorAll('dialog[open]').forEach((d) => d.close())");
+  };
+  await call('Network.setCookie', { name: 'personal-apps-device-prompt', value: 'later', url: base + '/' });
+  await go();
+  await wait('!!navigator.serviceWorker.controller', 'service worker controls the page');
+  const key = async (key, extra = {}) => {
+    const text = key.length === 1 ? key : undefined;
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key, text, ...extra });
+    await call('Input.dispatchKeyEvent', { type: 'keyUp', key, ...extra });
+  };
+  return {
+    evaluate, wait, call, go, key,
+    offline: (offline) => call('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }),
+    reload: async () => { await call('Page.reload', {}); await wait("document.querySelectorAll('.task').length > 0", 'reload'); await evaluate("document.querySelectorAll('dialog[open]').forEach((d) => d.close())"); },
+    shot: async (name) => {
+      if (!shots) return;
+      const { data } = await call('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(`${shots}/${name}.png`, Buffer.from(data, 'base64'));
+    },
+    synced: () => wait("!document.getElementById('sync-status').textContent && !document.getElementById('sync-status').className.includes('waiting')", 'synced'),
+    close: () => send('Target.disposeBrowserContext', { browserContextId }),
+  };
+}
+
+const firstTask = `document.querySelector('#content .task:not(.ghost)')`;
+let laptop, phone;
+try {
+  await step('cold load: Queue renders real tasks, service worker installed', async () => {
+    [laptop, phone] = await Promise.all([device('laptop'), device('phone')]);
+    const n = await laptop.evaluate(`document.querySelectorAll('#content .task').length`);
+    assert(n >= 5, `only ${n} tasks`);
+    await laptop.shot('laptop-queue-light');
+    await phone.shot('phone-queue-light');
+  });
+
+  await step('complete strikes in place, list does not jump; file gets [x] in today\'s log; uncheck restores', async () => {
+    const before = read();
+    const info = await phone.evaluate(`(() => { const r = ${firstTask}; return { key: r.dataset.key, text: r.querySelector('.text').textContent, top: r.getBoundingClientRect().top, count: document.querySelectorAll('#content .task').length }; })()`);
+    await phone.evaluate(`${firstTask}.querySelector('.box').click()`);
+    await phone.wait(`document.querySelector('.task.ghost')`, 'ghost row');
+    const after = await phone.evaluate(`(() => { const r = document.querySelector('.task.ghost'); return { top: r.getBoundingClientRect().top, count: document.querySelectorAll('#content .task').length, checked: r.querySelector('.box').getAttribute('aria-checked') }; })()`);
+    assert.equal(after.top, info.top, 'row moved');
+    assert.equal(after.count, info.count, 'list length changed');
+    assert.equal(after.checked, 'true');
+    await phone.shot('phone-completed-ghost');
+    await fileUntil((t) => t.split('\n').some((l) => l.includes('- [x] ') && l.includes(info.text.slice(0, 15))), 'completed line not found in file');
+    await phone.evaluate(`document.querySelector('.task.ghost .box').click()`);
+    await fileUntil((t) => strip(t) === strip(before), 'uncheck did not restore the file');
+  });
+
+  await step('a state change reversed within 5 s syncs at once yet leaves no trace in the file or history', async () => {
+    await phone.reload();
+    await phone.synced();
+    await delay(500);
+    const before = read();
+    const text = await phone.evaluate(`${firstTask}.querySelector('.text').textContent`);
+    await phone.evaluate(`${firstTask}.querySelector('.box').click()`);
+    await phone.wait(`document.querySelector('.task.ghost')`, 'ghost row');
+    // No delay: the completion reaches the file straight away.
+    await fileUntil((t) => t.split('\n').some((l) => l.includes('- [x] ') && l.includes(text.slice(0, 15))), 'completion not sent at once', 4000);
+    const id = await phone.evaluate(`document.querySelector('.task.ghost').dataset.key`);
+    await phone.evaluate(`document.querySelector('.task.ghost .box').click()`);
+    await fileUntil((t) => strip(t) === strip(before), 'reversal did not restore the file');
+    assert.equal(await phone.evaluate(`${firstTask}.querySelector('.text').textContent`), text, 'row moved');
+    let history;
+    for (let i = 0; i < 30; i++) {  // the journal entry lands just after the file write
+      history = (await (await fetch(`${base}/todo/api/history?task=${id}`)).json()).history;
+      if (!history.length) break;
+      await delay(100);
+    }
+    assert.deepEqual(history, [], 'history shows the reversed change');
+  });
+
+  await step('any row reorders: Top moves a just-started task in the file; a done row moves on screen and reopens there', async () => {
+    await laptop.go('#/queue');
+    await laptop.synced();
+    const rows = `[...document.querySelector('#content ul.tasks').querySelectorAll('.task')]`;
+    const textAt = (i) => laptop.evaluate(`${rows}[${i}].querySelector('.text').textContent`);
+    const lineOf = (t, box, text) => t.split('\n').findIndex((l) => l.includes(`- [${box}] `) && l.includes(text.slice(0, 15)));
+    // Start the third task: it stays where it was, yet keeps its handle, and T (Top) moves it.
+    const started = await textAt(2);
+    await laptop.evaluate(`${rows}[2].focus()`);
+    await laptop.key('>');
+    await laptop.wait(`${rows}[2].dataset.state === '>'`, 'started in place');
+    assert(await laptop.evaluate(`!!${rows}[2].querySelector('.handle')`), 'a started row has a handle');
+    await laptop.key('t');
+    await laptop.wait(`${rows}[0].querySelector('.text').textContent === ${JSON.stringify(started)}`, 'started task on top');
+    const first = await textAt(1);
+    await fileUntil((t) => lineOf(t, '>', started) >= 0 && lineOf(t, '>', started) < lineOf(t, ' ', first), 'Top did not reach the file');
+    // Finish the row below it: a done ghost with a handle. Alt+↑ moves it on screen only.
+    await laptop.evaluate(`${rows}[1].focus()`);
+    await laptop.key('x');
+    await laptop.wait(`${rows}[1].classList.contains('ghost')`, 'done row stays as a ghost');
+    assert(await laptop.evaluate(`!!${rows}[1].querySelector('.handle')`), 'a done row has a handle');
+    await fileUntil((t) => lineOf(t, 'x', first) >= 0, 'completion not in the file');
+    const before = read();
+    await laptop.key('ArrowUp', { modifiers: 1 });
+    await laptop.wait(`${rows}[0].classList.contains('ghost')`, 'done row moved to the top on screen');
+    await delay(800);
+    assert.equal(read(), before, 'moving a done row on screen left the file alone');
+    // Reopening puts it where it now sits: above the started task.
+    await laptop.evaluate(`${rows}[0].querySelector('.box').click()`);
+    await fileUntil((t) => lineOf(t, ' ', first) >= 0 && lineOf(t, ' ', first) < lineOf(t, '>', started), 'reopened task not where it was dropped');
+    await laptop.synced();
+  });
+
+  await step('capture: Enter adds and keeps focus; pasted list adds several with details', async () => {
+    await laptop.evaluate(`document.getElementById('add').click()`);
+    await laptop.wait(`document.getElementById('capture').open && document.activeElement.id === 'capture-text'`, 'capture opens focused');
+    await laptop.call('Input.insertText', { text: 'E2E first quick task' });
+    await laptop.key('Enter');
+    await laptop.wait(`document.activeElement.id === 'capture-text' && document.getElementById('capture-text').value === ''`, 'keeps focus');
+    await laptop.evaluate(`(() => { const t = document.getElementById('capture-text'); t.value = '- E2E pasted one\\n  - detail A\\n- E2E pasted two'; t.dispatchEvent(new Event('input')); })()`);
+    assert.equal(await laptop.evaluate(`document.getElementById('capture-add').textContent`), 'Add 2');
+    await laptop.shot('laptop-capture');
+    await laptop.key('Enter');
+    await laptop.evaluate(`document.getElementById('capture').close()`);
+    await fileUntil((t) => /- \[ \] \d\d \w{3} \d{4}\. E2E pasted one <!-- id:[a-z0-9]+ -->\n {4}- detail A\n/.test(t) && t.includes('E2E first quick task'), 'pasted tasks in file');
+    const text = read();
+    assert(text.indexOf('E2E pasted one') < text.indexOf('E2E pasted two') && text.indexOf('E2E pasted two') < text.indexOf('E2E first quick task'), 'order');
+  });
+
+  await step('offline: complete, add and reorder survive closing and reopening offline, then sync', async () => {
+    await phone.reload();
+    await phone.offline(true);
+    const target = await phone.evaluate(`${firstTask}.querySelector('.text').textContent`);
+    await phone.evaluate(`${firstTask}.querySelector('.box').click()`);
+    await phone.evaluate(`document.getElementById('add').click()`);
+    await phone.call('Input.insertText', { text: 'E2E offline capture' });
+    await phone.key('Enter');
+    await phone.evaluate(`document.getElementById('capture').close()`);
+    await phone.wait(`document.getElementById('sync-status').className.includes('offline')`, 'offline indicator');
+    await phone.shot('phone-offline');
+    // Close and reopen while offline.
+    await phone.call('Page.navigate', { url: base + '/todo/#/queue' });
+    await phone.wait(`[...document.querySelectorAll('.task .text')].some((t) => t.textContent.includes('E2E offline capture'))`, 'offline add survives reload');
+    assert(!read().includes('E2E offline capture'), 'reached server while offline?');
+    await phone.offline(false);
+    await phone.evaluate(`document.getElementById('sync-status').click()`);
+    await phone.synced();
+    const text = read();
+    assert(text.includes('E2E offline capture'));
+    assert(text.split('\n').some((l) => l.includes('- [x] ') && l.includes(target.slice(0, 15))), 'offline completion synced');
+  });
+
+  await step('two devices: laptop edits while phone marks started; both survive', async () => {
+    await laptop.reload();
+    await phone.reload();
+    const key = await laptop.evaluate(`[...document.querySelectorAll('#content .task')].find((r) => r.textContent.includes('E2E pasted two')).dataset.key`);
+    await phone.offline(true);
+    await phone.evaluate(`(() => { const r = [...document.querySelectorAll('#content .task')].find((r) => r.textContent.includes('E2E pasted two')); r.querySelector('.text').click(); })()`);
+    await phone.wait(`document.querySelector('.task.open .seg')`, 'panel');
+    await phone.shot('phone-open-task');
+    await phone.evaluate(`[...document.querySelectorAll('.task.open .seg button')].find((b) => b.textContent === 'Started').click()`);
+    await laptop.evaluate(`document.querySelector('.task[data-key="${key}"] .text').click()`);
+    await laptop.wait(`document.querySelector('.task.open .title')`, 'opens without editing');
+    assert.equal(await laptop.evaluate(`!!document.querySelector('.task.open textarea.edit')`), false, 'editable on first click');
+    await laptop.evaluate(`document.querySelector('.task.open .title').click()`);
+    await laptop.wait(`document.activeElement?.matches('.task.open textarea.edit')`, 'second click edits in place');
+    await laptop.shot('laptop-open-task');
+    await laptop.evaluate(`(() => { const t = document.querySelector('.task.open textarea.edit'); t.value = t.value + '\\n- added on laptop'; t.dispatchEvent(new Event('input')); })()`);
+    // Clicking outside saves the edit and collapses the task.
+    await laptop.evaluate(`document.querySelector('h2.section').click()`);
+    await laptop.wait(`!document.querySelector('.task.open')`, 'collapses on outside click');
+    await laptop.synced();
+    await phone.offline(false);
+    await phone.evaluate(`document.getElementById('sync-status').click()`);
+    await fileUntil((t) => /- \[>\] \d\d \w{3} \d{4}\. E2E pasted two <!-- id:[a-z0-9]+ -->\n {4}- added on laptop\n/.test(t), 'phone state + laptop edit merged');
+  });
+
+  await step('keyboard: j/k selection, x completes, u undoes', async () => {
+    await laptop.reload();
+    await laptop.evaluate(`document.body.focus()`);
+    await laptop.key('j');
+    await laptop.key('j');
+    const sel = await laptop.evaluate(`document.activeElement.dataset.key`);
+    assert(sel, 'no selection');
+    const before = read();
+    await laptop.key('x');
+    await laptop.wait(`document.querySelector('.task.ghost')`, 'x completes');
+    await fileUntil((t) => strip(t) !== strip(before), 'x did not reach the file');
+    await laptop.evaluate(`document.body.focus()`);
+    await laptop.key('u');
+    await fileUntil((t) => strip(t) === strip(before), 'undo did not restore');
+  });
+
+  await step('skip with reason writes #SKIP to today\'s log', async () => {
+    await laptop.reload();
+    await laptop.evaluate(`document.body.focus()`);
+    await laptop.key('j');
+    const text = await laptop.evaluate(`document.activeElement.querySelector('.text').textContent`);
+    await laptop.key('Enter');
+    await laptop.wait(`document.querySelector('.task.open .skip-toggle')`, 'panel');
+    await laptop.evaluate(`document.querySelector('.task.open .skip-toggle').click()`);
+    await laptop.wait(`document.querySelector('.task.open [data-field=reason]')`, 'reason field');
+    await laptop.call('Page.bringToFront');
+    await laptop.evaluate(`document.querySelector('.task.open [data-field=reason]').focus()`);
+    await laptop.call('Input.insertText', { text: 'e2e rea' });
+    // A change from elsewhere re-renders the list mid-typing: the text and the caret must survive.
+    await laptop.evaluate(`window.__marker = document.querySelector('.task.open .seg'); window.__box = document.activeElement`);
+    writeFileSync(file, read().replace('\n', '\n<!-- re-render -->\n'));
+    await laptop.wait(`document.querySelector('.task.open .seg') !== window.__marker`, 're-render while typing');
+    assert(await laptop.evaluate(`document.activeElement === window.__box && window.__box.isConnected`), 'the box being typed in was replaced');
+    await laptop.call('Input.insertText', { text: 'son' });
+    assert.equal(await laptop.evaluate(`document.querySelector('.task.open [data-field=reason]')?.value + ' | ' + (document.activeElement === window.__box)`), 'e2e reason | true');
+    writeFileSync(file, read().replace('\n<!-- re-render -->\n', '\n'));
+    await laptop.key('Enter');
+    await fileUntil((t) => t.split('\n').some((l) => l.includes('#SKIP e2e reason.') && l.includes(text.slice(0, 15))), 'skip line');
+  });
+
+  await step('Done on a skipped task completes it', async () => {
+    const line = () => read().split('\n').find((l) => l.includes('e2e reason.'));
+    const text = line().replace(/^.*?e2e reason\. /, '').replace(/ <!--.*$/, '').replace(/^\d\d \w{3} \d{4}\. /, '').slice(0, 15);
+    await laptop.wait(`document.querySelector('.task.open .seg[aria-label=State]')`, 'panel still open');
+    await laptop.evaluate(`[...document.querySelectorAll('.task.open .seg[aria-label=State] button')].find((b) => b.textContent === 'Done').click()`);
+    await fileUntil((t) => t.split('\n').some((l) => /- \[x\] /.test(l) && l.includes(text) && !l.includes('#SKIP')), 'skipped task not completed');
+  });
+
+  await step('Done, with a result: the field marks it done and writes #RESULT', async () => {
+    await laptop.reload();
+    const text = await laptop.evaluate(`${firstTask}.querySelector('.text').textContent`);
+    await laptop.evaluate(`${firstTask}.querySelector('.text').click()`);
+    await laptop.wait(`document.querySelector('.task.open [data-field=result]')`, 'result field');
+    await laptop.evaluate(`document.querySelector('.task.open [data-field=result]').focus()`);
+    await laptop.call('Input.insertText', { text: 'shipped it' });
+    await laptop.key('Enter');
+    await laptop.wait(`document.querySelector('.task.open')?.dataset.state === 'x'`, 'shown as done');
+    await laptop.shot('laptop-done-with-result');
+    await fileUntil((t) => t.split('\n').some((l) => /- \[x\] /.test(l) && l.includes(text.slice(0, 15)) && / #RESULT shipped it( <!--|$)/.test(l)), 'done with #RESULT');
+    // The title and text box show the task without the result (it has its own field).
+    assert.equal(await laptop.evaluate(`document.querySelector('.task.open .title').textContent.includes('#RESULT')`), false, 'result shown twice');
+    await laptop.evaluate(`document.querySelector('.task.open .title').click()`);
+    assert.equal(await laptop.evaluate(`document.querySelector('.task.open textarea.edit').value.includes('#RESULT')`), false, 'result in the text box');
+  });
+
+  await step('one date, priority and @tags are edited in place', async () => {
+    await laptop.reload();
+    const row = `[...document.querySelectorAll('#content .task')].find((r) => r.textContent.includes('E2E first quick task'))`;
+    await laptop.evaluate(`${row}.querySelector('.text').click()`);
+    await laptop.wait(`document.querySelector('.task.open .seg[aria-label=Date]')`, 'date control');
+    await laptop.evaluate(`[...document.querySelectorAll('.task.open .seg[aria-label=Date] button')].find((b) => b.textContent === 'Due').click()`);
+    await laptop.wait(`document.querySelector('.task.open label.check input')`, 'estimate checkbox');
+    await laptop.evaluate(`document.querySelector('.task.open label.check input').click()`);
+    await laptop.evaluate(`[...document.querySelectorAll('.task.open .seg[aria-label=Priority] button')].find((b) => b.textContent === 'P1').click()`);
+    await laptop.evaluate(`document.querySelector('.task.open [data-field=mention]').focus()`);
+    await laptop.call('Input.insertText', { text: 'Pi' });
+    await laptop.key('Enter');
+    await laptop.wait(`[...document.querySelectorAll('.task.open .mention-chip')].some((c) => c.textContent.includes('@Pi'))`, 'mention chip');
+    await laptop.shot('laptop-due-panel');
+    const gap = await laptop.evaluate(`(() => { const l = document.querySelector('.task.open label.check'); const [i, s] = [l.querySelector('input'), l.querySelector('span')].map((e) => e.getBoundingClientRect()); return { dx: s.left - i.right, dy: Math.abs((s.top + s.bottom) / 2 - (i.top + i.bottom) / 2) }; })()`);
+    assert(gap.dx >= 0 && gap.dx < 12 && gap.dy < 4, 'estimate checkbox apart from its label: ' + JSON.stringify(gap));
+    await fileUntil((t) => /- \[ \] P1: By \d\d \w{3} \d{4}\? @Pi E2E first quick task/.test(t), 'P1: By DATE? @Pi');
+  });
+
+  await step('an edit made elsewhere shows up within seconds (long poll)', async () => {
+    await laptop.call('Page.bringToFront');
+    await laptop.go('#/queue');
+    await laptop.wait(`!document.hidden`, 'visible');
+    await delay(1500);
+    const t0 = Date.now();
+    writeFileSync(file, read().replace('E2E first quick task', 'E2E first quick task, edited in VS Code'));
+    await laptop.wait(`document.body.textContent.includes('edited in VS Code')`, 'external edit visible', 150);
+    const ms = Date.now() - t0;
+    assert(ms < 12000, `took ${ms} ms`);
+    results.push(`     external edit visible after ${ms} ms`);
+  });
+
+  await step('views render in both themes; search finds the archive', async () => {
+    for (const view of ['today', 'inbox', 'agents', 'done', 'lists', 'suggested']) {
+      await laptop.go('#/' + view);
+      await laptop.wait(`document.querySelector('#content').children.length > 0`, view);
+    }
+    // The Expired filter lists the expired ideas (the real file has many), linked from Queue.
+    await laptop.go('#/done?f=expired');
+    await laptop.wait(`document.querySelectorAll('#content .task .pill').length && [...document.querySelectorAll('#content .task')].every((r) => r.textContent.includes('Expired'))`, 'expired tasks listed');
+    // Today lists tasks under way (earlier steps started some).
+    await laptop.go('#/today');
+    await laptop.wait(`[...document.querySelectorAll('#content h2')].some((h) => h.textContent.startsWith('In progress'))`, 'In progress section');
+    assert(await laptop.evaluate(`[...document.querySelectorAll('#content .task')].some((r) => r.dataset.state === '>' || r.dataset.state === '.')`), 'a started task on Today');
+    await laptop.shot('laptop-today-light');
+    await laptop.evaluate(`window.theme.set('dark')`);
+    await phone.evaluate(`window.theme.set('dark')`);
+    await phone.go('#/today');
+    await phone.shot('phone-today-dark');
+    await phone.go('#/agents');
+    await phone.shot('phone-agents-dark');
+    await laptop.go('#/done');
+    await laptop.shot('laptop-done-dark');
+    await laptop.evaluate(`(() => { const s = document.getElementById('search'); s.value = 'datasette'; s.dispatchEvent(new Event('input')); })()`);
+    await laptop.wait(`[...document.querySelectorAll('.pill')].some((p) => p.textContent === 'Archive')`, 'archive search');
+    await laptop.shot('laptop-search-dark');
+    await laptop.evaluate(`window.theme.set('auto')`);
+    await phone.evaluate(`window.theme.set('auto')`);
+  });
+
+  await step('accessibility basics: every checkbox and button has a name; tabs mark the current view', async () => {
+    await laptop.go('#/queue');
+    assert.equal(await laptop.evaluate(`document.querySelector('.top h1 a')?.getAttribute('href')`), './');
+    const unnamed = await laptop.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.offsetParent && !(b.ariaLabel || b.textContent.trim() || b.title)).length`);
+    assert.equal(unnamed, 0);
+    assert.equal(await laptop.evaluate(`document.querySelector('#tabs [aria-current=page]').dataset.view`), 'queue');
+  });
+} finally {
+  console.log(results.join('\n'));
+  await laptop?.close().catch(() => {});
+  await phone?.close().catch(() => {});
+  socket.close();
+}

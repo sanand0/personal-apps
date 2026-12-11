@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { displayText, filterSort, parseMeta, project, source, splitCapture, withCaptureDate } from '../todo/model.js';
+
+test('display text moves the priority and date prefix into pills', () => {
+  assert.equal(displayText({ text: 'P2: By 11 Dec 2026? Check with Manju.' }), 'Check with Manju.');
+  assert.equal(displayText({ text: 'On 21 Dec 2026. Type "Review".' }), 'Type "Review".');
+  assert.equal(displayText({ text: '11 Dec 2026. Update AI Builders.' }), 'Update AI Builders.');
+  assert.equal(displayText({ text: '#SKIP Not mine. P2: 10 Dec 2026. Explore', skip: 'SKIP', reason: 'Not mine' }), 'Explore');
+});
+
+test('meta parsing matches the server for common forms', () => {
+  assert.deepEqual(parseMeta('P1: By 14 Dec 2026? @Codex #Script Do it'),
+    { priority: 1, by: '2026-12-14', estimated: true, tags: ['Script'], agents: ['Codex'], mentions: ['Codex'] });
+  assert.deepEqual(parseMeta('On 3 Jan 2027 09:30. Call'), { on: '2027-01-03', at: '09:30' });
+});
+
+test('capture adds today unless a date or priority leads', () => {
+  assert.equal(withCaptureDate('Buy milk', '2026-12-11'), '11 Dec 2026. Buy milk');
+  assert.equal(withCaptureDate('By 12 Dec 2026. Pay', '2026-12-11'), 'By 12 Dec 2026. Pay');
+  assert.deepEqual(splitCapture('- a\n  - a1\n- b'), ['a\n  - a1', 'b']);
+  assert.deepEqual(splitCapture('one line'), ['one line']);
+});
+
+test('editor source keeps details relative to the item', () => {
+  assert.equal(source({ text: 'Task', indent: 2, body: '    - one\n      - two\n' }), 'Task\n- one\n  - two');
+});
+
+test('offline projection shows completions, adds and moves before the server answers', () => {
+  const state = { rev: 'r', items: [
+    { id: 'a', fp: 'a', text: 'A', state: ' ', section: 'queue' },
+    { id: 'b', fp: 'b', text: 'B', state: ' ', section: 'queue' },
+  ] };
+  const items = project(state, [
+    { type: 'state', to: 'x', task: { id: 'a' } },
+    { type: 'add', new: { id: 'c', text: '11 Dec 2026. C', section: 'queue' } },
+  ], '2026-12-11');
+  assert.equal(items.find((i) => i.id === 'a').section, 'done');
+  assert.equal(items.filter((i) => i.section === 'queue')[0].id, 'c');
+  assert.equal(state.items[0].state, ' ', 'server copy untouched');
+});
+
+test('filters never reorder unless asked', () => {
+  const rows = [{ text: 'x', priority: 2 }, { text: 'y', priority: 0 }, { text: 'z' }];
+  assert.deepEqual(filterSort(rows, { chips: [], sort: 'manual' }).map((r) => r.text), ['x', 'y', 'z']);
+  assert.deepEqual(filterSort(rows, { chips: ['urgent'], sort: 'manual' }).map((r) => r.text), ['y']);
+  assert.deepEqual(filterSort(rows, { chips: [], sort: 'priority' }).map((r) => r.text), ['y', 'z', 'x']);
+});
+
+test('one date: due, priority and mentions edit the prefix like the server', async () => {
+  const { setDue, setPriority, setMention, splitPrefix } = await import('../todo/model.js');
+  assert.equal(setDue('P2: By 11 Dec 2026? Check with Manju.', { kind: 'on', date: '2026-12-13', at: '08:00' }), 'P2: On 13 Dec 2026 08:00. Check with Manju.');
+  assert.equal(setDue('By 14 Dec 2026? Update AI.', { kind: null, captured: '2026-12-11' }), '11 Dec 2026. Update AI.');
+  assert.equal(setPriority('11 Dec 2026. Update AI.', 1), 'P1: 11 Dec 2026. Update AI.');
+  assert.equal(setMention('P1: 11 Dec 2026. Update AI.', { add: 'Pi' }), 'P1: 11 Dec 2026. @Pi Update AI.');
+  assert.equal(splitPrefix('#SKIP Not mine. P2: 10 Dec 2026. @Claude x').skip, '#SKIP Not mine. ');
+});
+
+test('reopening keeps a task where it was', async () => {
+  const { project } = await import('../todo/model.js');
+  const state = { rev: 'r', today: '2026-12-11', items: [
+    { key: 'a', id: 'a', state: ' ', section: 'queue', text: 'A' },
+    { key: 'b', id: 'b', state: ' ', section: 'queue', text: 'B' },
+    { key: 'c', id: 'c', state: ' ', section: 'queue', text: 'C' }] };
+  const t = (o) => ({ id: o.type + Math.random(), time: '2026-12-11T10:00:00Z', task: { id: 'b' }, ...o });
+  const out = project(state, [t({ type: 'state', to: 'x' }), t({ type: 'state', to: ' ', after_key: 'a' })]);
+  assert.deepEqual(out.filter((i) => i.section === 'queue').map((i) => i.id), ['a', 'b', 'c']);
+});
+
+test('#RESULT: read, set, replace and clear at the end of the task line', async () => {
+  const { resultOf, setResult } = await import('../todo/model.js');
+  const t = 'P1: By 11 Dec 2026. #PREP AI tools search.';
+  assert.equal(resultOf(t), '');
+  assert.equal(setResult(t, 'Messaged Vikram'), 'P1: By 11 Dec 2026. #PREP AI tools search. #RESULT Messaged Vikram');
+  assert.equal(resultOf(setResult(t, 'Messaged Vikram')), 'Messaged Vikram');
+  assert.equal(setResult(setResult(t, 'A'), 'B'), t + ' #RESULT B');
+  assert.equal(setResult(setResult(t, 'A'), ''), t);
+});
+
+test('an undone change still in the outbox shows as if it never happened; a quiet undo restores the old state', async () => {
+  const { project } = await import('../todo/model.js');
+  const state = { rev: 'r', today: '2026-12-11', items: [{ key: 'a', id: 'a', state: ' ', section: 'queue', text: 'A' }] };
+  const done = { id: 'o1', type: 'state', to: 'x', task: { id: 'a' }, time: '2026-12-11T10:00:00Z' };
+  const quiet = { id: 'o2', type: 'undo', target: 'o1', quiet: true, task: { id: 'a' }, restore: { state: ' ', section: 'queue' } };
+  assert.deepEqual(project(state, [done, quiet]).map((i) => [i.state, i.section]), [[' ', 'queue']]);
+  const sent = { ...state, items: [{ ...state.items[0], state: 'x', section: 'done', done: '2026-12-11' }] };
+  assert.deepEqual(project(sent, [quiet]).map((i) => [i.state, i.section, i.done]), [[' ', 'queue', undefined]]);
+});

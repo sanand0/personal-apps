@@ -1,5 +1,125 @@
 # Prompts
 
+## Rewrite history, 11 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort medium
+-->
+
+Rewrite commit history into fewer commits (maybe just 1-3) - grouped logically - since the last push.
+
+## Swipe and TODO UI fixes, 11 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort high
+-->
+
+In swipe/
+
+- Top bar with category and index and skip and flag is crowded and wraps. Maybe use icons for skip and flag? Or move skip to bottom row? I think we can completely remove the flag functionality. I rarely revisit decisions - I can skip instead.
+- Some context URLs lead to HTTP errors. Review these and see how to fix them.
+
+In todo/
+
+- Let's keep Apps/todo/ contents in Plutonium rather than in Dropbox. I don't think there is a need for it to be in Dropbox, is there?
+- I'm not able to see the drag handle on started, completed, ... items. Nor move it to the top. I want to be able to drag any rows. Is there an issue if we enable this?
+
+---
+
+I ran `just deploy`. It seems fine.
+In Today, add a section for tasks started onr in progress.
+Clicking on the "Expired" filter (`#/done?f=expired`) doesn't actually do anything... I want to be able to see the expired items.
+Make sure that expired items moved to the top of the list don't expire. One way is to use a rule saying, don't expire the top N items or some heuristic like that. That's how I intuitively operate on the @todo.md file anyway.
+Deploy, clean up any code, config, setup, etc. that's no longer needed. Commit - including prompts.md.
+
+<!-- claude --resume 135cea2a-df54-4b04-85ec-034ed3c6dde2 -->
+
+## TODO app, 11 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort medium
+-->
+
+Implement the prompt in the last `<writing-block>` section in `~/Documents/chatgpt/TODO personal apps prompt.md` - line 1707, beginning "Build TODO in `~/code/personal-apps/`..."
+The rest of the conversation has context. Feel free to research for what you need.
+Implement, deploy and test.
+
+---
+
+Decisions for you:
+
+- Let the dispatcher be manual. I don't want a timer on graphene.
+- I'm OK with the 10-day rule.
+
+It takes several seconds between when I make an edit in @todo.md on graphene and when it appears on the app. It needs to sync with Plutonium and then the app needs to then update the UI. This can lead to sync issues - in fact, there currently is a conflict. (I'd like you to resolve it without losing information, BTW.)
+
+When I edit, I might save something part-way, e.g. malformed date, invalid Markdown, maybe mess up the ID temporarily, all kinds of things. We want the system to be robust to such issues.
+
+The UI needs some changes.
+
+- When I click on the "TODO" heading, could we make it go to the home page?
+- Could the `#PREP` and other tags be more prominently colored?
+
+When I click on a task, I should be able to:
+
+- Edit directly in place without needing to click Edit.
+- See buttons organized in a better way, e.g. state can be [Started | Partly Done] as a button group with the current
+- See the delegation date, skip status and comments, everything ... then and there, and edit in place. We shouldn't have to have a second click that opens a popup to do stuff. How can we organize this well?
+- For Delegate, I might delegate to Claude Code, Pi, or other agents - though ChatGPT, Claude are the most common. I don't need what to delegate to what, but the ability to pick what @ tag to add. So, maybe a typeahead or some component that lets me enter anything?
+- The date picker is too complex. I'd simplify it a lot.
+- "Defer..." doesn't feel like the right word. "Due" seems more appropriate. I think we'll just one date, and it may be an estimate (`?` or not) and it may be a deadline (`By`) or reminder (`On`). I won't use two dates. Restructure accordingly.
+- History, Copy link can be a smaller buttons. Delete should be differentiated. It might help to have (colored) icons on these, and show only icons if there's less space?
+
+When I mark a task as done, it moves, e.g. to the top. I want it to stay where it is, no matter what the sort order is. That way, I can change the state of the task, revert it as an accident, etc. Also, we should treat any reversal of task state within 5 seconds as an undo and not even save the history of that.
+
+The "Your order" sort dropdown should probably be at the start of the filters, not the end. It should also be differentiated from the filters.
+
+There are UI alignment issues. For example the checkbox next to "estimated" doesn't always appear next to it. "Show task" in the notification isn't vertically centered alongside the "Keep the file" and other buttons. There's no space below the "Rename device" button and it sits on top of the line below it. The timing button "Saturday - tomorrow" wraps to the next line - these buttons could be "7pm", "8am tom", "Sat 8am", etc. There are other such issues, I'm sure. Find and fix.
+
+Use the spirit of these suggestions to think about how best to improve the app and revise accordingly and deploy.
+
+---
+
+In the "Skipped" reason, I tried typing but every time it saves, it resets the cursor to the start of the text box, I think. That breaks usability completely.
+
+--- <!-- steering -->
+
+Clicking on "Done" sjould be the same as marking the task complete, right? I don't think that's happening.
+I'd like a field to enter a `#RESULT` comment. This is typically for completed tasks. It's sort of like `#SKIP` with a reason. I'd say it's done with a `#RESULT`.
+
+--- <!-- steering -->
+
+Clicking a task expands it. Clicking outside it should collapses it.
+When opening a task, it right now makes the task editable and focuses on it immediately. Instead, it should make the task title editable only when I click on it again in the expanded view. Clicking outside should accept the edit.
+
+--- <!-- steering -->
+
+I'd rather not have this delay. Is it possible for this undo-like 5 second behaviour to work while still keeping the sync much faster, without delay?
+
+<!-- claude --resume 3635e0f1-f3ba-4ce7-b329-4cf12eac9f03 -->
+
+## Highlight writing blocks, 11 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort medium
+-->
+
+I think it'll help to highlight `<writing-block>` elements in the UI, maybe with a different color, so we can differentiate.
+In a similar way, it might be worth formatting some of the other blocks - for ChatGPT and for Claude - more appropriately to make it easier to use.
+Take a look - feel free to use CDP at localhost:9222 to inspect how ChatGPT / Claude render it - and revise accordingly.
+There's another Claude Code instance running on this code base. Avoid conflicts with that.
+Feel free to deploy and let me know when to test.
+
+--- <!-- steering -->
+
+I'd rather not collapse writing blocks with a "Show more"
+
+<!-- claude --resume 8fa57c44-a55e-4732-bc5d-1d36df35f6db -->
+
 ## Improve usability, 09 Dec 2026
 
 <!--

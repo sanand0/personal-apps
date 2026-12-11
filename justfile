@@ -12,7 +12,7 @@ sync-rich:
 
 # Unit tests (Python + JS) and Python/JS parser parity on the real corpus
 test:
-    for f in app/*.js home/*.js shared/*.js swipe/*.js; do node --check "$f" || exit 1; done
+    for f in app/*.js home/*.js shared/*.js swipe/*.js todo/*.js; do node --check "$f" || exit 1; done
     uv run --python 3.13 -m unittest discover -s tests -v
     node --test tests/*.test.js
     node tests/parity.mjs ~/.local/share/ai-chat-viewer/www/index.json ~/Documents
@@ -38,7 +38,7 @@ graphene:
 
 # Upload an isolated release and run Windows staging checks without changing production.
 stage:
-    ssh plutonium 'powershell -NoProfile -Command "if (Test-Path C:/code/personal-apps.new) { Move-Item C:/code/personal-apps.new (Join-Path C:/code (\"personal-apps.stage-\" + [guid]::NewGuid().ToString(\"N\"))) }; New-Item -ItemType Directory C:/code/personal-apps.new | Out-Null"'
+    ssh plutonium 'powershell -NoProfile -Command "Get-ChildItem C:/code -Directory -Filter personal-apps.stage-* | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue; if (Test-Path C:/code/personal-apps.new) { Move-Item C:/code/personal-apps.new (Join-Path C:/code (\"personal-apps.stage-\" + [guid]::NewGuid().ToString(\"N\"))) }; New-Item -ItemType Directory C:/code/personal-apps.new | Out-Null"'
     git ls-files -co --exclude-standard -z | tar --null -czf - -T - | ssh plutonium "C:\Windows\System32\tar.exe -xzf - -C C:\code\personal-apps.new"
     ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.new/deploy/plutonium.ps1 -Mode Stage'
 
@@ -53,6 +53,7 @@ smoke:
     curl -sf {{canonical}}/chats/api/health | jaq -c '.hosts[] | {name, ok, count}'
     curl -sf -o /dev/null -w 'app %{http_code} %{size_download}B %{time_total}s\n' {{canonical}}/chats/
     curl -sf -o /dev/null -w 'index %{http_code} %{size_download}B (gzip) %{time_total}s\n' -H 'Accept-Encoding: gzip' {{canonical}}/chats/api/index
+    curl -sf -o /dev/null -w 'todo %{http_code} %{size_download}B %{time_total}s\n' {{canonical}}/todo/api/state
 
 # Test, deploy everywhere, smoke test
 deploy: test graphene plutonium smoke
@@ -60,3 +61,8 @@ deploy: test graphene plutonium smoke
 # Browser end-to-end tests against a running server (default: canonical URL) via CDP on :9222
 e2e url=canonical:
     ACV_MIRROR="$HOME/.local/share/ai-chat-viewer/www" node tests/e2e.mjs {{url}}
+
+# TODO browser tests against a local server whose todo.file is a copy (never the real file)
+todo-e2e url copy shots="/tmp/todo-shots":
+    mkdir -p {{shots}}
+    node tests/todo-e2e.mjs {{url}} {{copy}} {{shots}}
