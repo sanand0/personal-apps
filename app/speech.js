@@ -210,7 +210,7 @@ export function renderSpeech(/** @type {string} */ html, { raw = '', source = ''
   for (const [i, el] of blocks.entries()) {
     if (logs.has(i) || results && i < interimUntil) el.remove();
   }
-  fragment.querySelectorAll('details').forEach((el) => el.remove());
+  fragment.querySelectorAll('details, .tag-h').forEach((el) => el.remove());
   if (prompt) shortenPrompt(fragment);
   fragment.querySelectorAll('.img-ref').forEach((el) => {
     const label = el.textContent?.replace(/^🖼\s*/u, '').trim();

@@ -6,7 +6,7 @@
 import { Marked } from '../shared/vendor/marked.esm.js';
 import { richToMarkdown } from './vendor/rich-to-markdown.js';
 
-export const PARSER_VERSION = 7;
+export const PARSER_VERSION = 8;
 
 // Keep in sync with ROLE_RE in acv.py. tests/parity.mjs checks both on real files.
 const ROLE_RE = /^(#{1,2}) (User|Assistant|ChatGPT|Claude|Gemini|Codex|System|Tool|human|assistant)[ \t]*$/;
@@ -66,6 +66,114 @@ export function readHeader(/** @type {string} */ text) {
 
 /** Shared normalizer for legacy raw assistant exports. */
 export const cleanComponents = (md) => richToMarkdown(md, {}, { wrappers: false });
+/** Like cleanComponents, but keeps `<writing-block data-markdown>` etc. so they render as panels. */
+export const keepWrappers = (/** @type {string} */ md) => richToMarkdown(md, {}, { wrappers: true });
+/** The Markdown normalizer for a message: ChatGPT replies hold UI components; everything else is as written. */
+export const prepareFor = (/** @type {string} */ role, /** @type {string} */ source) =>
+  role === 'assistant' && source === 'chatgpt' ? keepWrappers : (/** @type {string} */ s) => s;
+
+// ------------------------------------------------------------------ tag sections
+// Lone-line tags like `<EMAIL>` … `</EMAIL>` (pasted context in prompts) and `<writing-block data-markdown>` …
+// (ChatGPT's components) become labelled sections. Standard HTML stays escaped text.
+const HTML_TAGS = new Set(('a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption cite ' +
+  'code col colgroup data datalist dd del details dfn dialog div dl dt em embed fieldset figcaption figure footer form h1 h2 h3 ' +
+  'h4 h5 h6 head header hgroup hr html i iframe img input ins kbd label legend li link main map mark menu meta meter nav ' +
+  'noscript object ol optgroup option output p param picture pre progress q rp rt ruby s samp script search section select ' +
+  'slot small source span strong style sub summary sup table tbody td template textarea tfoot th thead time title tr track u ' +
+  'ul var video wbr svg math g path rect circle line polyline polygon text defs use symbol').split(' '));
+const ATTRS = String.raw`(?:\s+[\w.:-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+))?)*\s*`;
+const OPEN_TAG = new RegExp(String.raw`^<([A-Za-z][\w.:-]*)(${ATTRS})>$`);
+const CLOSE_TAG = /^<\/([A-Za-z][\w.:-]*)\s*>$/;
+const TAG_LINE = new RegExp(String.raw`^((?: {0,3}>[ \t]?)*) {0,3}(<[A-Za-z][\w.:-]*${ATTRS}>|<\/[A-Za-z][\w.:-]*\s*>)[ \t]*$`);
+const isCustom = (/** @type {string} */ name) => !HTML_TAGS.has(name.toLowerCase());
+
+/** Put blank lines around lone custom tag lines (keeping blockquote markers) so each lexes as its own HTML block. */
+function spaceTags(/** @type {string} */ md) {
+  if (!md.includes('<')) return md;
+  const lines = md.split('\n'), out = [];
+  let fence = '';
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let m;
+    if (fence) {
+      if ((m = CLOSE_RE.exec(line)) && m[1][0] === fence[0] && m[1].length >= fence.length) fence = '';
+      out.push(line);
+      continue;
+    }
+    if ((m = FENCE_RE.exec(line))) { fence = m[1]; out.push(line); continue; }
+    m = TAG_LINE.exec(line);
+    const name = m && /^<\/?([A-Za-z][\w.:-]*)/.exec(m[2])?.[1];
+    if (!m || !name || !isCustom(name)) { out.push(line); continue; }
+    const blank = m[1].trimEnd();
+    const isBlank = (/** @type {string | undefined} */ l) => l === undefined || !l.replace(/[\s>]/g, '');
+    if (!isBlank(out.at(-1))) out.push(blank);
+    out.push(line);
+    if (!isBlank(lines[i + 1])) out.push(blank);
+  }
+  return out.join('\n');
+}
+
+/** A short label from a tag's attributes: `name="x"` / `title="x"` / the first value. */
+function tagLabel(/** @type {string} */ name, /** @type {string} */ attrs) {
+  if (name === 'writing-block') return 'Writing';
+  const vals = Object.fromEntries([...attrs.matchAll(/([\w.:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+)))?/g)]
+    .map((m) => [m[1].toLowerCase(), m[2] ?? m[3] ?? m[4] ?? '']));
+  const v = vals.name ?? vals.title ?? vals.id ?? Object.values(vals).find((x) => x && !/^https?:/.test(x) && x.length < 60) ?? '';
+  return v ? `${name} · ${v}` : name;
+}
+
+/**
+ * Replace each matched `<tag>` … `</tag>` run of HTML tokens (also inside blockquotes and list items) with a `tag` token.
+ * `counter.k` numbers the copyable ones in document order so the UI can find their Markdown again.
+ */
+function groupTags(/** @type {any[]} */ tokens, counter = { k: 0, copy: false }) {
+  const out = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const open = t.type === 'html' && OPEN_TAG.exec(t.text.trim());
+    if (open && isCustom(open[1])) {
+      const name = open[1];
+      let depth = 1, j = i + 1;
+      for (; j < tokens.length; j++) {
+        const u = tokens[j];
+        if (u.type !== 'html') continue;
+        const s = u.text.trim();
+        if (OPEN_TAG.exec(s)?.[1] === name) depth++;
+        else if (CLOSE_TAG.exec(s)?.[1] === name && !--depth) break;
+      }
+      if (j < tokens.length) {
+        const wrapper = /\bdata-markdown\b/.test(open[2]);
+        const kind = name === 'writing-block' ? 'write' : wrapper ? 'ui' : 'paste';
+        const inner = tokens.slice(i + 1, j);
+        const k = kind === 'ui' ? -1 : counter.k++;
+        out.push({ type: 'tag', raw: tokens.slice(i, j + 1).map((x) => x.raw).join(''), md: inner.map((x) => x.raw).join('').trim(),
+          name, kind, k, copy: !!counter.copy && k >= 0, label: kind === 'ui' ? '' : tagLabel(name, open[2]), title: kind === 'paste' ? open[2].trim() : '', tokens: groupTags(inner, counter) });
+        i = j;
+        continue;
+      }
+    }
+    if (t.type === 'blockquote') t.tokens = groupTags(t.tokens, counter);
+    if (t.type === 'list') for (const item of t.items) item.tokens = groupTags(item.tokens, counter);
+    out.push(t);
+  }
+  return out;
+}
+
+/** The Markdown inside the k-th copyable tag section of a message, as `renderBlocks` numbered them. */
+export function tagMarkdown(/** @type {string} */ md, /** @type {number} */ k, prepare = cleanComponents) {
+  /** @type {string | undefined} */
+  let found;
+  const walk = (/** @type {any[]} */ list) => {
+    for (const t of list) {
+      if (found !== undefined) return;
+      if (t.type === 'tag' && t.k === k) found = t.md;
+      else if (t.tokens) walk(t.tokens);
+      else if (t.items) walk(t.items);
+    }
+  };
+  walk(groupTags(marked.lexer(spaceTags(guardHuge(prepare(md))))));
+  return found;
+}
 
 /**
  * marked's inline lexer is super-linear on huge paragraphs (e.g. a 370 KB pasted data dump takes ~0.5 s).
@@ -131,6 +239,15 @@ const safeHref = (/** @type {string} */ href) => {
 
 const marked = new Marked({
   gfm: true,
+  extensions: [{
+    name: 'tag',
+    renderer(/** @type {any} */ t) {
+      const body = this.parser.parse(t.tokens);
+      if (t.kind === 'ui') return `<section class="tag t-ui">${body}</section>`;
+      const copy = t.copy ? `<button class="tag-copy" data-act="tag-copy" data-k="${t.k}" aria-label="Copy ${escapeHtml(t.label)} as Markdown" title="Copy as Markdown"><svg class="i"><use href="icons.svg#copy"/></svg></button>` : '';
+      return `<section class="tag t-${t.kind}" data-tag="${escapeHtml(t.name)}"><div class="tag-h"><span class="tag-name"${t.title ? ` title="${escapeHtml(t.title)}"` : ''}>${escapeHtml(t.label)}</span>${copy}</div>${body}</section>`;
+    },
+  }],
   renderer: {
     // Block HTML always becomes one element so each top-level block is a countable paragraph anchor.
     html({ text, block }) {
@@ -178,7 +295,7 @@ const countWords = (/** @type {string} */ s) => (s.match(/[\p{L}\p{N}][\p{L}\p{N
  * @returns {{blocks: string[], details: string[], prose: string, detailsWords: number, codeLines: number, lastDetails: number}}
  */
 export function renderBlocks(/** @type {string} */ md, prepare = cleanComponents) {
-  const tokens = marked.lexer(guardHuge(prepare(md)));
+  const tokens = groupTags(marked.lexer(spaceTags(guardHuge(prepare(md)))), { k: 0, copy: true });
   const blocks = [], details = [];
   let prose = '', detailsWords = 0, codeLines = 0, lastDetails = -1;
   const addDetails = (/** @type {string} */ summary, /** @type {string} */ body) => {
@@ -214,7 +331,7 @@ export function renderBlocks(/** @type {string} */ md, prepare = cleanComponents
     }
     if (tok.type === 'code' && /^thinking\b/.test(tok.lang ?? '')) { addDetails('Thinking', tok.text); continue; }
     if (tok.type === 'code') codeLines += tok.text.split('\n').length;
-    else prose += tok.raw + '\n';
+    else prose += (tok.type === 'tag' ? tok.md : tok.raw) + '\n';
     blocks.push(marked.parser([tok]));
   }
   return { blocks, details, prose, detailsWords, codeLines, lastDetails };
@@ -222,7 +339,7 @@ export function renderBlocks(/** @type {string} */ md, prepare = cleanComponents
 
 /** Render Markdown (e.g. a details body) to safe HTML. */
 export const renderMarkdown = (/** @type {string} */ md, prepare = cleanComponents) =>
-  marked.parse(prepare(md), { async: false });
+  marked.parser(groupTags(marked.lexer(spaceTags(prepare(md)))));
 
 /** Plain first line for previews / prompt lists. */
 export function preview(/** @type {string} */ md, max = 240) {
@@ -245,7 +362,7 @@ export const hash = (/** @type {string} */ s) => {
 export function parseConversation(/** @type {string} */ text, /** @type {string} */ source) {
   const { meta, preamble, messages } = splitConversation(text);
   const msgs = messages.map((m) => {
-    const r = renderBlocks(m.md, m.role === 'assistant' && source === 'chatgpt' ? cleanComponents : (s) => s);
+    const r = renderBlocks(m.md, prepareFor(m.role, source));
     const words = countWords(r.prose);
     return {
       role: m.role, label: m.label, time: m.time, md: m.md, h: hash(m.md),

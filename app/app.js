@@ -2,7 +2,7 @@
 // Chats: main thread. Local-first: everything renders from IndexedDB, the network only refreshes.
 import * as db from './db.js';
 import { prepare, search, highlights, exact, exactHighlights } from './fuzzy.js';
-import { renderMarkdown, escapeHtml, PARSER_VERSION } from './parse.js';
+import { renderMarkdown, escapeHtml, PARSER_VERSION, tagMarkdown, prepareFor } from './parse.js';
 import { deviceName, deviceNameForSync, initializeDevice, openDeviceNameDialog } from '/shared/device.js';
 
 /** @type {<T extends Element = HTMLElement>(s: string, el?: ParentNode) => T} */
@@ -1895,6 +1895,16 @@ async function onViewsClick(/** @type {MouseEvent} */ e) {
   }
   if (!msg) return;
   const i = Number(msg.dataset.i);
+  if (act === 'tag-copy') {
+    // Copy a writing block or pasted <TAG> section as the Markdown it was written in.
+    const btn = /** @type {HTMLElement} */ (t.closest('[data-act]'));
+    const id = view?.el.contains(msg) ? view.id : /** @type {HTMLElement | null} */ (t.closest('.feed-conv'))?.dataset.id;
+    if (!id) return;
+    const model = await loadModel(id);
+    const m = model.msgs[i];
+    const md = tagMarkdown((await getRaw(id)).md[i], Number(btn.dataset.k), prepareFor(m.role, model.source));
+    return md === undefined ? toast('Could not find this block') : copy(md, `${btn.closest('.tag')?.querySelector('.tag-name')?.textContent ?? 'Block'} copied`);
+  }
   // Feed sections: simple local toggles, no persisted state.
   if (!view || !view.el.contains(msg)) {
     if (act === 'toggle' || act === 'more' || (!msg.classList.contains('open') && t.closest('.body') && !t.closest('a'))) msg.classList.toggle('open');
