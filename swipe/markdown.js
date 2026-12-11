@@ -15,11 +15,13 @@ const TEXT = /\.(md|markdown|jsonl?|ndjson|ya?ml|toml|txt|csv|tsv|log|ini|py|m?j
 
 // A home-directory file opens where it reads best: a chat transcript in Chats, other text in the
 // launcher's viewer (same origin as /~/, so it can fetch the file), anything else as is.
-export function resolve(href) {
+// `missing` holds home paths the server found absent on Plutonium (often files only on Graphene): no link, no 404.
+export function resolve(href, missing) {
   try {
     const url = new URL(href, home);
     if (!/^https?:$/.test(url.protocol) || url.username || url.password) return;
     if (url.hostname !== location.hostname || !url.pathname.startsWith('/~/')) return url;
+    if (missing?.includes(decodeURIComponent(url.pathname))) return null;
     const chat = CHATS.exec(url.pathname);
     if (chat) return new URL(`/chats/#/f/${chat[1]}/${chat[2]}`, location.origin);
     if (TEXT.test(url.pathname)) return new URL(`view?f=${encodeURIComponent(url.pathname)}${url.hash}`, home);
@@ -29,8 +31,13 @@ export function resolve(href) {
   }
 }
 
-export function reference(label, href) {
-  const url = resolve(href);
+export function reference(label, href, missing) {
+  const url = resolve(href, missing);
+  if (url === null) {
+    const note = element('span', label, 'missing');
+    note.title = `Not on Plutonium: ${href}`;
+    return note;
+  }
   if (!url) return element('span', label);
   const link = element('a', label);
   link.href = url.href;
@@ -39,7 +46,7 @@ export function reference(label, href) {
   return link;
 }
 
-export function markdown(text) {
+export function markdown(text, missing) {
   const output = document.createDocumentFragment();
   const render = (tokens, parent) => {
     for (const token of tokens) {
@@ -47,7 +54,7 @@ export function markdown(text) {
         blockquote: 'blockquote', codespan: 'code', code: 'pre', br: 'br', hr: 'hr' };
       if (token.type === 'space') continue;
       if (token.type === 'link') {
-        parent.append(reference(token.text, token.href));
+        parent.append(reference(token.text, token.href, missing));
       } else if (token.type === 'list') {
         const list = element(token.ordered ? 'ol' : 'ul');
         for (const item of token.items) {

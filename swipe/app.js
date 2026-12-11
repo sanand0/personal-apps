@@ -90,13 +90,11 @@ function decision(card) {
   node.dataset.rev = card.rev;
   const meta = element('div', undefined, 'meta');
   const where = element('span');
-  const flag = button('', () => act(card, node.entry?.flagged ? 'unflag' : 'flag'), 'flag');
-  const skip = button('', () => toggleSkip(card, node.entry), 'flag skip');
-  meta.append(element('span', card.category ?? '', 'category'), where, skip, flag);
+  meta.append(element('span', card.category ?? '', 'category'), where);
   node.append(meta, element('h2', card.question));
   if (card.context) {
     const context = element('div', undefined, 'context');
-    context.append(markdown(card.context));
+    context.append(markdown(card.context, card.missing));
     node.append(context);
   }
   for (const name of card.media ?? []) {
@@ -106,7 +104,7 @@ function decision(card) {
   }
   if (card.sources?.length) {
     const sources = element('p', undefined, 'sources');
-    for (const source of card.sources) sources.append(reference(sourceLabel(source), source));
+    for (const source of card.sources) sources.append(reference(sourceLabel(source), source, card.missing));
     node.append(sources);
   }
   const choose = (option) => act(card, 'vote', { option });
@@ -116,8 +114,10 @@ function decision(card) {
   choices.append(options.a, options.equal, options.b);
   const below = element('div', undefined, 'below');
   const when = element('span', '', 'when');
+  // Skip sits with the choices it sets aside, under them, so the header keeps to one line.
+  const skip = button('⤼ Skip', () => act(card, 'skip'), 'skip');
   const clear = button('Undecide', () => act(card, 'undecide'), 'quiet');
-  below.append(when, clear);
+  below.append(when, clear, skip);
   const note = element('textarea');
   Object.assign(note, { rows: 1, maxLength: 12000, placeholder: 'Add a comment…' });
   note.setAttribute('aria-label', 'Comment');
@@ -147,23 +147,19 @@ function decision(card) {
   let reveal;
   if (card.reveal) {
     reveal = element('section', undefined, 'reveal');
-    reveal.append(element('h3', 'After your choice'), markdown(card.reveal));
+    reveal.append(element('h3', 'After your choice'), markdown(card.reveal, card.missing));
     node.append(reveal);
   }
   node.update = (entry, label = '') => {
     node.entry = entry;
     where.textContent = label;
     for (const [option, control] of Object.entries(options)) control.setAttribute('aria-pressed', String(entry?.option === option));
-    flag.setAttribute('aria-pressed', String(!!entry?.flagged));
-    flag.textContent = entry?.flagged ? '⚑ Flagged' : '⚐ Flag';
-    skip.setAttribute('aria-pressed', String(!!entry?.skipped));
-    skip.textContent = entry?.skipped ? '⤼ Skipped' : '⤼ Skip';
     node.dataset.status = entry?.vote ? 'decided' : entry?.skipped ? 'skipped' : 'pending';
     clear.hidden = !entry?.resolved;
+    skip.hidden = !!entry?.skipped;
     const trail = entry?.choices.length > 1 ? entry.choices.map(answer).join(' → ') : '';
     const resolved = entry?.resolved && `${entry.vote ? 'Decided' : 'Skipped'} ${clock(entry.resolved.at)}`;
     when.textContent = [resolved, trail && `Changes: ${trail}`].filter(Boolean).join(' · ');
-    below.hidden = !when.textContent && clear.hidden;
     if (document.activeElement !== note && !pause) note.value = entry?.comment ?? '';
     if (reveal) reveal.hidden = !entry?.option;
   };
@@ -230,7 +226,7 @@ function move(direction) {
   const card = direction === 'pending' ? pendingCard : position[direction];
   if (!card) return toast(direction === 'pending' ? 'No pending decisions' : 'No more cards this way');
   flushComments();
-  currentKey = anchorKey = cardKey(card); // shown even if the filter excludes it (Next pending under Flagged)
+  currentKey = anchorKey = cardKey(card); // shown even if the filter excludes it (Next pending under Last hour)
   render();
   if (content.getBoundingClientRect().top < 0) window.scrollTo({ top: content.offsetTop - 8 });
   const node = content.querySelector('.card');
@@ -245,7 +241,6 @@ function emptyText(filter, category) {
   return {
     pending: `Nothing pending${where}: every decision is made or skipped.`,
     recent: `Nothing decided or skipped${where} in the last hour.`,
-    flagged: `No flagged decisions${where}. Flag a card to come back to it.`,
   }[filter] ?? `No decisions${where} in the deck yet.`;
 }
 
@@ -292,8 +287,7 @@ function historyRow(entry) {
   if (entry.snapshot.category) question.append(element('span', entry.snapshot.category, 'category'), ' ');
   question.append(entry.snapshot.question);
   row.append(question, element('span', entry.vote?.answer ?? (entry.skipped ? 'Skipped' : 'Undecided'), 'answer'),
-    element('span', [entry.flagged && '⚑', clock(entry.touched), trail, replaced].filter(Boolean).join(' · '), 'when'));
-  if (entry.flagged) row.dataset.flagged = '';
+    element('span', [clock(entry.touched), trail, replaced].filter(Boolean).join(' · '), 'when'));
   if (entry.comment) row.append(element('span', entry.comment, 'comment'));
   const item = element('li');
   item.append(row);
@@ -301,11 +295,11 @@ function historyRow(entry) {
 }
 
 function renderHistory(category, filter, now) {
-  const entries = [...view.byCard.values()].filter((entry) => (entry.choices.length || entry.comments.length || entry.flags.length)
+  const entries = [...view.byCard.values()].filter((entry) => (entry.choices.length || entry.comments.length)
     && (!category || entry.snapshot.category === category) && FILTERS[filter](entry, now))
     .sort((a, b) => b.touched - a.touched);
   if (!entries.length) {
-    content.replaceChildren(element('p', filter === 'all' ? 'Your decisions, comments and flags will appear here.' : emptyText(filter, category), 'empty'));
+    content.replaceChildren(element('p', filter === 'all' ? 'Your decisions and comments will appear here.' : emptyText(filter, category), 'empty'));
     return;
   }
   const focused = document.activeElement?.closest?.('.history .row')?.dataset.key;
@@ -382,8 +376,7 @@ function refresh() {
   return saving;
 }
 
-const MESSAGES = { vote: 'Choice saved', skip: 'Skipped', undo: 'Undone', undecide: 'Back to pending',
-  flag: 'Flagged to revisit', unflag: 'Flag removed' };
+const MESSAGES = { vote: 'Choice saved', skip: 'Skipped', undo: 'Undone', undecide: 'Back to pending' };
 
 // Shown at once, written to IndexedDB in order, then synced. Nothing waits on the network.
 function act(card, op, fields = {}) {
@@ -478,7 +471,6 @@ async function start() {
       arrowleft: () => move('previous'), arrowright: () => move('next'), n: () => move('pending'),
       1: () => act(card, 'vote', { option: 'a' }), 2: () => act(card, 'vote', { option: 'b' }),
       '=': () => act(card, 'vote', { option: 'equal' }),
-      f: () => act(card, view.byCard.get(cardKey(card))?.flagged ? 'unflag' : 'flag'),
       s: () => toggleSkip(card, view.byCard.get(cardKey(card))),
       c: () => content.querySelector('.card textarea')?.focus(),
     };

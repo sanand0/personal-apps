@@ -3,8 +3,10 @@ import datetime as dt
 import hashlib
 import json
 import os
+import posixpath
 import re
 import threading
+import urllib.parse
 from pathlib import Path
 
 TOKEN = re.compile(r'[A-Za-z0-9_-]{1,80}')
@@ -14,6 +16,7 @@ IMAGE_TYPES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
                '.webp': 'image/webp', '.gif': 'image/gif', '.avif': 'image/avif'}
 PAGE_SIZE = 250
 MAX_MEDIA = 12 * 1024 * 1024
+LINK = re.compile(r'\]\(\s*(?:<([^>\n]+)>|([^)\s]+))')
 
 
 class JournalError(Exception):
@@ -76,6 +79,24 @@ def card_revision(card, media):
     return digest(encoded([*fields, media]))
 
 
+def home_path(href):
+    """A deck link into the launcher's home mount (`~/x`, `/~/x`), as the decoded path the browser asks for."""
+    path = urllib.parse.unquote(re.split(r'[?#]', href, maxsplit=1)[0].strip())
+    path = posixpath.normpath('/' + path if path.startswith('~/') else path)
+    return path if path.startswith('/~/') else None
+
+
+def missing_links(card, home):
+    """Links to files that are not in Plutonium's home, e.g. ones that exist only on Graphene."""
+    text = card.get('context', '') + '\n' + card.get('reveal', '')
+    hrefs = [*card.get('sources', []), *(quoted or bare for quoted, bare in LINK.findall(text))]
+    missing = []
+    for path in filter(None, map(home_path, hrefs)):
+        if path not in missing and not (home / path[3:]).exists():
+            missing.append(path)
+    return missing
+
+
 def parse_deck(raw):
     """Parse a complete JSONL snapshot, reporting the offending line without its content."""
     if raw and not raw.endswith(b'\n'):
@@ -93,8 +114,9 @@ def parse_deck(raw):
 
 
 class SwipeStore:
-    def __init__(self, root, cache):
+    def __init__(self, root, cache, home=None):
         self.root = Path(root).expanduser()
+        self.home = Path(home or Path.home()).expanduser()
         self.cache = Path(cache).expanduser()
         self.lock = threading.RLock()
         self.rows = []
@@ -158,6 +180,9 @@ class SwipeStore:
                     card['rev'] = card_revision(card, refs)
                     if refs:
                         card['mediaRevs'] = refs
+                    # Not part of the revision: a file copied over later just becomes a link.
+                    if missing := missing_links(card, self.home):
+                        card['missing'] = missing
                 data = encoded(cards)
                 version = digest(data)
                 if version != self.last_deck['version']:

@@ -29,6 +29,21 @@ class SwipeTest(unittest.TestCase):
                  'rev': self.card['rev'], 'time': '2026-12-08T09:42:00+08:00'}
         return event | ({'option': 'b'} if op == 'vote' else {}) | fields
 
+    def test_links_missing_from_home_are_marked_without_changing_the_revision(self):
+        home = self.root.parent / 'home'
+        (home / 'Documents').mkdir(parents=True)
+        (home / 'Documents' / 'here now.md').write_text('x')
+        self.store = SwipeStore(self.root, self.cache, home=home)
+        plain = self.write_deck(sources=['~/Documents/here now.md#L2'])
+        self.assertNotIn('missing', plain)
+        card = self.write_deck(sources=['~/Documents/here now.md#L2', '~/code/only-on-graphene.md', 'https://example.org/'],
+                               context='See [notes](</~/r2/x%20y.json>) and [web](https://example.org/a) and [up](~/../etc/passwd).')
+        self.assertEqual(card['missing'], ['/~/code/only-on-graphene.md', '/~/r2/x y.json'])
+        self.assertEqual(self.store.event(self.event(snapshot=card, rev=card['rev']))['snapshot'].get('missing'), None)
+        (home / 'code').mkdir()
+        (home / 'code' / 'only-on-graphene.md').write_text('x')
+        self.assertEqual(self.store.deck()['cards'][0]['missing'], ['/~/r2/x y.json'])
+
     def test_deck_revision_and_last_good_across_restart(self):
         original = self.card
         self.assertEqual(original['rev'], self.write_deck(category='Reordered')['rev'])

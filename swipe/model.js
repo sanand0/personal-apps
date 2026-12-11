@@ -16,24 +16,24 @@ export function project(state) {
     if (event.op === 'undo' || undone.has(event.id)) continue;
     if (event.device === state.device) undo = event;
     const key = eventKey(event);
-    const entry = byCard.get(key) ?? { snapshot: event.snapshot, choices: [], comments: [], flags: [], touched: 0 };
+    const entry = byCard.get(key) ?? { snapshot: event.snapshot, choices: [], comments: [], touched: 0 };
     byCard.set(key, entry);
     const timed = { ...event, at: Date.parse(event.time) || 0 };
     // Vote, skip and undecide share one timeline: the latest says whether a card is decided, set aside or pending.
-    const field = { vote: 'choices', skip: 'choices', undecide: 'choices', comment: 'comments', flag: 'flags', unflag: 'flags' }[event.op];
+    // Older flag and unflag events stay in the journal but no longer show: skip replaced them.
+    const field = { vote: 'choices', skip: 'choices', undecide: 'choices', comment: 'comments' }[event.op];
     if (!field) continue;
     entry[field].push(timed);
     entry.touched = Math.max(entry.touched, timed.at);
   }
   for (const entry of byCard.values()) {
-    for (const field of ['choices', 'comments', 'flags']) entry[field].sort((a, b) => a.at - b.at);
+    for (const field of ['choices', 'comments']) entry[field].sort((a, b) => a.at - b.at);
     const choice = latest(entry.choices);
     entry.vote = choice?.op === 'vote' ? choice : undefined;
     entry.option = entry.vote?.option;
     entry.skipped = choice?.op === 'skip';
     entry.resolved = entry.vote ?? (entry.skipped ? choice : undefined);
     entry.comment = latest(entry.comments)?.comment ?? '';
-    entry.flagged = latest(entry.flags)?.op === 'flag';
   }
   return { byCard, undo };
 }
@@ -42,7 +42,6 @@ export const FILTERS = {
   all: () => true,
   pending: (entry) => !entry?.resolved,
   recent: (entry, now) => !!entry?.resolved && now - entry.resolved.at < HOUR,
-  flagged: (entry) => !!entry?.flagged,
 };
 
 // The current card stays while it matches the filter, or as an anchor right after you act on it, so a choice

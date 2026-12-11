@@ -43,6 +43,8 @@ async function device(mobile = false) {
     await call('Emulation.setTouchEmulationEnabled', { enabled: true });
   }
   await call('Network.enable');
+  // Skip the first-visit "Name this device" prompt, which would cover the card.
+  await call('Network.setCookie', { name: 'personal-apps-device-prompt', value: 'later', url: base + '/' });
   await call('Page.navigate', { url: base + '/swipe/' });
   await wait("document.querySelector('.card h2')?.textContent === 'First choice?' && !!navigator.serviceWorker.controller", 'cold load and SW');
   return {
@@ -78,6 +80,10 @@ try {
   assert.equal(await phone.evaluate("new Set([...document.querySelectorAll('.option')].map(e=>getComputedStyle(e).backgroundColor)).size"), 1);
   assert.equal(await phone.evaluate("document.querySelector('.card h2').textContent"), 'First choice?');
   assert.equal(await phone.evaluate("document.querySelector('.meta').textContent.includes('1 of 3')"), true);
+  // The card's header keeps to one line on a phone: just the category and position.
+  assert.equal(await phone.evaluate("document.querySelector('.meta').getBoundingClientRect().height < 40"), true, 'card header wraps');
+  // A link to a file Plutonium lacks is marked as such, not linked to a 404.
+  assert.equal(await phone.evaluate("document.querySelector('.card .sources .missing')?.textContent"), 'x.md');
   // Equal sits between the two options, and the navigation bar's buttons stay on one row.
   assert.deepEqual(await phone.evaluate("[...document.querySelector('.choices').children].map(b=>b.className)"), ['option', 'equal', 'option']);
   assert.equal(await phone.evaluate("new Set([...document.querySelectorAll('#action-bar button')].map(b=>Math.round(b.getBoundingClientRect().top))).size"), 1);
@@ -133,18 +139,23 @@ try {
   await laptop.click('[data-filter=all]');
   await key(laptop, 'ArrowLeft');
   await question(laptop, 'Second choice?');
-  await key(laptop, 'f');
-  await toast(laptop, 'Flagged to revisit');
-  assert.equal(await count(laptop, 'flagged'), 1);
+  assert.equal(await laptop.evaluate("document.querySelector('[data-filter=flagged]')"), null, 'no Flag filter');
   // Skip sets a card aside (out of Pending, sunken), and again returns it.
   const pendingBefore = await count(laptop, 'pending');
   await key(laptop, 's');
   await toast(laptop, 'Skipped');
   await laptop.wait("document.querySelector('.card').dataset.status === 'skipped'", 'skipped status');
   assert.equal(await count(laptop, 'pending'), pendingBefore - 1);
+  await laptop.wait("document.querySelector('.card .skip').hidden", 'Skip hides while skipped');
   await key(laptop, 's');
   await toast(laptop, 'Back to pending');
   assert.equal(await count(laptop, 'pending'), pendingBefore);
+  // The Skip button sits under the choices, not in the card's header.
+  assert.equal(await laptop.evaluate("!!document.querySelector('.card .below .skip') && !document.querySelector('.card .meta button')"), true);
+  await laptop.click('.card .skip');
+  await toast(laptop, 'Skipped');
+  await press(laptop, 'Undecide');
+  await toast(laptop, 'Back to pending');
   await key(laptop, '?');
   await laptop.wait("document.querySelector('#help').open", 'help dialog');
   await laptop.evaluate("document.querySelector('#help').close()");
@@ -158,15 +169,15 @@ try {
   await toast(laptop, 'Undone');
   await laptop.wait("document.querySelector('.card textarea').value === ''", 'undo comment across reload');
   await laptop.click('#history-tab');
-  await laptop.wait("document.querySelector('.history .row[data-flagged]')", 'flag shown in history');
-  // A History row opens its card, even when the filter would not include it.
-  await laptop.click('[data-filter=flagged]');
-  await laptop.click('.history .row[data-flagged]');
+  // A History row opens its card.
+  await laptop.wait("[...document.querySelectorAll('.history .row')].some((row) => row.textContent.includes('Second choice?'))", 'Second in history');
+  await laptop.evaluate("[...document.querySelectorAll('.history .row')].find((row) => row.textContent.includes('Second choice?')).click()");
   await question(laptop, 'Second choice?');
-  // A filter with no cards says so (Second, the flagged one, is not in "Other"), and offers to show all.
+  // A filter with no cards says so (nothing in "Other" was decided), and offers to show all.
   const category = (name) => laptop.evaluate(`(() => { const s = document.querySelector('#category'); s.value = '${name}'; s.dispatchEvent(new Event('change')); })()`);
   await category('Other');
-  await laptop.wait("document.querySelector('.empty')?.textContent.startsWith('No flagged decisions in Other')", 'empty filter says so');
+  await laptop.click('[data-filter=recent]');
+  await laptop.wait("document.querySelector('.empty')?.textContent.startsWith('Nothing decided or skipped in Other')", 'empty filter says so');
   await laptop.click('.empty button');
   await question(laptop, 'Third choice?');
   await category('');
@@ -211,7 +222,7 @@ try {
     console.log('Journal reset rebuilt History and kept only the previously unsent choice');
   }
   await Promise.all([laptop.close(), phone.close()]);
-  console.log('Swipe E2E passed: swipe/arrow browsing, fixed nav, quick offline taps, filters, next pending, undecide, flag, skip, help, inline comments, offline reload, latest-wins sync');
+  console.log('Swipe E2E passed: swipe/arrow browsing, fixed nav, quick offline taps, filters, next pending, undecide, skip, help, inline comments, offline reload, latest-wins sync');
 } finally {
   socket.close();
 }
