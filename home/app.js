@@ -1,3 +1,5 @@
+import { deviceName, initializeDevice, openDeviceNameDialog } from '/shared/device.js';
+
 const config = document.getElementById('shortcuts');
 const groups = document.getElementById('groups');
 const icons = new Set(['chats', 'swipe', 'terminal', 'folder']);
@@ -50,3 +52,14 @@ const button = document.getElementById('theme');
 const showTheme = (theme) => { button.title = button.ariaLabel = `Theme: ${window.theme.names[theme]} (change)`; };
 showTheme(window.theme.get());
 button.onclick = () => showTheme(window.theme.next());
+
+const deviceButton = document.getElementById('device-settings');
+const showDevice = () => {
+  const name = deviceName();
+  deviceButton.title = deviceButton.ariaLabel = name ? `Device name: ${name} (change)` : 'Name this device';
+};
+void initializeDevice().then(showDevice);
+window.addEventListener('device-name-changed', showDevice);
+deviceButton.onclick = async () => {
+  if (await openDeviceNameDialog()) deviceButton.title = 'Device settings are unavailable';
+};

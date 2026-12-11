@@ -9,6 +9,7 @@
   "home_origin": "https://plutonium.tail87dc61.ts.net",
   "tailrun_origin": "https://plutonium.tail87dc61.ts.net:10000",
   "swipe": "~/Dropbox/Apps/swipe",
+  "chats_data": "~/Dropbox/Apps/chats",
   "users": ["root.node@gmail.com"],
   "upstreams": [{"name": "graphene", "url": "https://graphene.tail87dc61.ts.net:8443"}]
 }

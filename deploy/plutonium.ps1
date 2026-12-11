@@ -112,7 +112,8 @@ if ($Mode -eq 'Stage') {
   New-Item -ItemType Directory "$tmp\swipe" -Force | Out-Null
   [IO.File]::WriteAllText("$tmp\swipe\pending.jsonl", "{`"id`":`"stage`",`"question`":`"Staging?`",`"a`":`"A`",`"b`":`"B`"}`n", $utf8)
   Write-Config "$tmp\stage.json" @{
-    host='staging'; docs=$tmp; cache="$tmp\cache"; db="$tmp\state.sqlite"; swipe="$tmp\swipe";
+    host='plutonium'; docs=$tmp; cache="$tmp\cache"; db="$tmp\state.sqlite"; swipe="$tmp\swipe";
+    chats_data="$tmp\chats";
     users=@($login); port=$stagePort; origin="https://$appHost"; home_origin="https://$hostName";
     tailrun_origin="https://${hostName}:10000"
   }
@@ -131,6 +132,21 @@ if ($Mode -eq 'Stage') {
     Probe $stagePort $hostName '/swipe/api/events' 404
     Probe $stagePort $hostName '/~/' 404
     Probe $stagePort "${hostName}:10000" '/chats/api/state' 403
+    # Verify an actual Windows flush across overwrites, using only the stage data paths.
+    $edit = Join-Path $tmp 'chat-edit.json'
+    $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    foreach ($value in @('scan', 'read')) {
+      $stamp++
+      $body = @{device='staging-browser'; changes=@(@{c='staging-chat'; f='mode'; v=$value; t=$stamp})}
+      [IO.File]::WriteAllText($edit, ($body | ConvertTo-Json -Depth 4 -Compress), $utf8)
+      $result = & curl.exe -fsS --max-time 5 -H "Host: $appHost" -H "Tailscale-User-Login: $login" `
+        -H "Origin: https://$appHost" -H 'Content-Type: application/json' --data-binary "@$edit" `
+        "http://127.0.0.1:$stagePort/chats/api/state"
+      if ($LASTEXITCODE -ne 0 -or ($result | ConvertFrom-Json).applied -ne 1) { throw 'Chats stage write failed' }
+    }
+    $journal = Get-ChildItem -LiteralPath "$tmp\chats" -Filter 'events-*.jsonl' | Sort-Object Name
+    $values = @($journal | ForEach-Object { Get-Content $_.FullName } | ForEach-Object { ($_ | ConvertFrom-Json).value })
+    if (($values -join ',') -ne 'scan,read') { throw 'Chats journal lost an overwritten edit' }
     [IO.File]::WriteAllText("$staged\.stage-ok", (Release-Fingerprint), $utf8)
     Write-Host "Windows staging passed. Logs: $tmp"
   } finally {

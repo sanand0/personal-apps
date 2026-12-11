@@ -6,7 +6,7 @@ const CACHE = `acv-shell-${VERSION}`;
 const SHELL = [
   '/chats/', '/chats/app.css', '/chats/app.js', '/chats/boot.js', '/chats/db.js', '/chats/fuzzy.js', '/chats/parse.js', '/chats/worker.js',
   '/chats/vendor/rich-to-markdown.js', '/chats/vendor/scraper-format.js', '/chats/vendor/acorn.esm.js', '/chats/icons.svg', '/chats/icon.svg', '/chats/icon-192.png', '/chats/manifest.webmanifest',
-  '/shared/theme.css', '/shared/theme.js', '/shared/vendor/marked.esm.js',
+  '/shared/theme.css', '/shared/theme.js', '/shared/device.js', '/shared/vendor/marked.esm.js',
   '/shared/fonts/literata-latin-wght-normal.woff2', '/shared/fonts/literata-latin-wght-italic.woff2',
   '/shared/fonts/literata-latin-ext-wght-normal.woff2', '/shared/fonts/jetbrains-mono-latin-wght-normal.woff2', '/shared/fonts/ibm-plex-sans-latin-wght-normal.woff2',
   '/chats/listen.html', '/chats/listen.js', '/chats/listen.css', '/chats/speech.js', '/chats/speech-data.js',

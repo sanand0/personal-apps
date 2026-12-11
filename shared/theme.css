@@ -37,3 +37,26 @@
   --user-bg: #e1d0b0; --code-bg: #e2d4b8;
 }
 :root[data-theme="black"] { --bg: #000; --surface: #0c0c0c; --sunk: #000; --user-bg: #141414; --code-bg: #0e0e0e; --rule: #262626; --line: #3d3d3d; }
+
+.device-name-dialog {
+  width: min(26rem, calc(100vw - 2rem)); margin: auto; padding: 1.25rem;
+  border: 1px solid var(--line); border-radius: 1rem; background: var(--surface); color: var(--ink);
+  font: .95rem/1.45 var(--sans); box-shadow: 0 1rem 3rem #0004;
+}
+.device-name-dialog::backdrop { background: #0007; }
+.device-name-form { display: grid; gap: .65rem; }
+.device-name-form h2 { margin: 0; font: 700 1.15rem/1.25 var(--serif); color: var(--ink); }
+.device-name-form p { margin: 0; color: var(--muted); }
+.device-name-form label { font-size: .8rem; font-weight: 600; }
+.device-name-form input {
+  width: 100%; min-height: 44px; padding: .55rem .7rem;
+  border: 1px solid var(--line); border-radius: .55rem; background: var(--bg); color: var(--ink); font: inherit;
+}
+.device-name-form output { min-height: 1.2em; color: var(--accent); font-size: .8rem; }
+.device-name-actions { display: flex; justify-content: flex-end; gap: .5rem; }
+.device-name-actions button {
+  min-height: 44px; padding: .5rem .8rem; border: 1px solid var(--line); border-radius: .55rem;
+  background: var(--surface); color: var(--ink); font: 600 .9rem var(--sans); cursor: pointer;
+}
+.device-name-actions button[type="submit"] { border-color: var(--accent); background: var(--accent); color: var(--bg); }
+.device-name-dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

@@ -1,6 +1,7 @@
 import { FILTERS, browse, cardKey, empty, nextPending, project } from './model.js';
 import { db, mediaUrl, sync } from './sync.js';
 import { element, home, markdown, reference } from './markdown.js';
+import { deviceName, initializeDevice, openDeviceNameDialog } from '/shared/device.js';
 
 const $ = (id) => document.getElementById(id);
 const content = $('content');
@@ -15,6 +16,13 @@ if (location.protocol === 'https:') $('home-link').href = `https://${location.ho
 
 // One theme setting for Chats and Swipe (/shared/theme.js). The button cycles Auto → Paper → Sepia → Dark → Black.
 const showTheme = (theme) => { $('theme').title = $('theme').ariaLabel = `Theme: ${window.theme.names[theme]} (change)`; };
+const showDevice = () => {
+  const name = deviceName();
+  $('device-name-current').textContent = name || 'Not named';
+  $('open-settings').title = $('open-settings').ariaLabel = name ? `Settings (device: ${name})` : 'Settings';
+};
+void initializeDevice().then(showDevice);
+window.addEventListener('device-name-changed', showDevice);
 showTheme(window.theme.get());
 $('theme').onclick = () => {
   const theme = window.theme.next();
@@ -447,6 +455,8 @@ async function start() {
   $('next').onclick = () => move('next');
   $('next-pending').onclick = () => move('pending');
   $('undo').onclick = undo;
+  $('open-settings').onclick = () => $('settings-dialog').showModal();
+  $('rename-device').onclick = () => void openDeviceNameDialog();
   $('sync-status').onclick = () => queueSync();
   content.addEventListener('focusout', () => setTimeout(render));
   window.addEventListener('hashchange', render);

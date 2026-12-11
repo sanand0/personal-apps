@@ -3,6 +3,7 @@
 import * as db from './db.js';
 import { prepare, search, highlights, exact, exactHighlights } from './fuzzy.js';
 import { renderMarkdown, escapeHtml, PARSER_VERSION } from './parse.js';
+import { deviceName, deviceNameForSync, initializeDevice, openDeviceNameDialog } from '/shared/device.js';
 
 /** @type {<T extends Element = HTMLElement>(s: string, el?: ParentNode) => T} */
 // @ts-ignore
@@ -147,8 +148,9 @@ async function syncNow() {
       sent.push([rec, [...rec.dirty], rec.dirty.map((f) => rec.f[f]?.t)]);
     }
     if (changes.length) {
+      const device = await deviceNameForSync();
       const res = await fetch('/chats/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ device: S.device, changes }) });
+        body: JSON.stringify({ device: S.device, changes, ...device }) });
       if (!res.ok) throw new Error(`push ${res.status}`);
       for (const [rec, fields, ts] of sent) {
         // Keep fields edited again while the request was in flight.
@@ -1627,6 +1629,7 @@ function openSettings() {
     else if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement) el.value = String(v);
   }
   showOutputs(form);
+  $('#device-name-current').textContent = deviceName() || 'Not named';
   /** @type {HTMLDialogElement} */ ($('#settings-dialog')).showModal();
 }
 function showOutputs(/** @type {HTMLFormElement} */ form) {
@@ -1749,6 +1752,14 @@ function bind() {
   $('#more-results').addEventListener('click', () => { S.shown += PAGE * 2; renderLibrary(); });
   $('#close-library').addEventListener('click', () => { if (S.cur) location.hash = `#/c/${S.cur.id}`; else document.body.classList.remove('lib-open'); });
   $('#open-settings').addEventListener('click', openSettings);
+  window.addEventListener('device-name-changed', () => {
+    $('#device-name-current').textContent = deviceName() || 'Not named';
+  });
+  $('#rename-device').addEventListener('click', async () => {
+    const error = await openDeviceNameDialog();
+    if (error instanceof Error) toast(`Device name unavailable: ${error.message}`);
+    else $('#device-name-current').textContent = deviceName() || 'Not named';
+  });
   $('#open-highlights').addEventListener('click', () => { location.hash = '#/highlights'; });
 
   // Reader chrome
@@ -1947,6 +1958,9 @@ function bindKeys() {
 // ------------------------------------------------------------------ startup
 async function start() {
   applyPrefs();
+  void initializeDevice().then(() => {
+    $('#device-name-current').textContent = deviceName() || 'Not named';
+  });
   // The launcher is on the same host's default HTTPS port (the apps run on :8443).
   if (location.protocol === 'https:') /** @type {HTMLAnchorElement} */ ($('#home-link')).href = `https://${location.hostname}/`;
   bind();

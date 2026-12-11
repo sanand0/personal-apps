@@ -28,7 +28,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -72,8 +74,11 @@ def load_config(path: str | None = None) -> dict:
     cfg.setdefault('swipe', '~/Dropbox/Apps/swipe')
     cfg.setdefault('upstreams', [])
     cfg.setdefault('dev', False)
+    cfg.setdefault('chats_data', '~/Dropbox/Apps/chats' if cfg['host'] == 'plutonium' and not cfg['dev'] else None)
     for key in ('docs', 'www', 'cache', 'db', 'swipe'):
         cfg[key] = Path(cfg[key]).expanduser()
+    if cfg['chats_data']:
+        cfg['chats_data'] = Path(cfg['chats_data']).expanduser()
     return cfg
 
 
@@ -312,10 +317,187 @@ class Upstream:
         return changed
 
 
+class ChatsJournal:
+    """Canonical Plutonium event history and access log for Chats."""
+
+    FILE = re.compile(r'^events-(\d{4}-\d{2})\.jsonl$')
+    EVENT_FIELDS = {'conv', 'field', 'value', 'client_time', 'device', 'seq', 'server_time'}
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.lock = threading.Lock()
+        self.rows: list[dict] = []
+        self.file_state: dict[Path, tuple[int, int]] = {}
+        self.unterminated: set[Path] = set()
+
+    def path(self, kind: str, when: dt.datetime | None = None) -> Path:
+        when = when or dt.datetime.now(dt.timezone.utc)
+        return self.root / f'{kind}-{when.astimezone(dt.timezone.utc):%Y-%m}.jsonl'
+
+    @staticmethod
+    def signature(path: Path) -> tuple[int, int]:
+        stat = path.stat()
+        return stat.st_size, stat.st_mtime_ns
+
+    def event_files(self) -> list[Path]:
+        return sorted(path for path in self.root.glob('events-*.jsonl') if self.FILE.fullmatch(path.name))
+
+    def conflicts(self) -> bool:
+        return any(path.name.lower().startswith(('events-', 'access-'))
+                   and 'conflicted copy' in path.name.lower() for path in self.root.iterdir())
+
+    def load(self) -> list[dict]:
+        """Read history and quarantine only a malformed unterminated tail of the newest file."""
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.conflicts():
+            raise ValueError('Dropbox has a conflicted Chats journal')
+        paths = self.event_files()
+        rows, state, unterminated = [], {}, set()
+        for index, path in enumerate(paths):
+            before = self.signature(path)
+            raw = path.read_bytes()
+            if self.signature(path) != before:
+                raise OSError(f'{path.name} changed while reading')
+            if raw and not raw.endswith(b'\n'):
+                end = raw.rfind(b'\n') + 1
+                partial = raw[end:]
+                try:
+                    json.loads(partial)
+                except (UnicodeDecodeError, ValueError):
+                    if index != len(paths) - 1:
+                        raise ValueError(f'Incomplete Chats history in {path.name}')
+                    digest = hashlib.sha256(partial).hexdigest()[:16]
+                    quarantine = path.with_suffix(f'.{digest}.partial')
+                    if quarantine.exists():
+                        if quarantine.read_bytes() != partial:
+                            raise OSError(f'{quarantine.name} contains different quarantined data')
+                    else:
+                        with quarantine.open('xb') as stream:
+                            stream.write(partial)
+                            stream.flush()
+                            os.fsync(stream.fileno())
+                    with path.open('r+b') as stream:
+                        if self.signature(path) != before:
+                            raise OSError(f'{path.name} changed before quarantine')
+                        stream.truncate(end)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    raw = raw[:end]
+                else:
+                    unterminated.add(path)
+            for number, line in enumerate(raw.splitlines(), 1):
+                try:
+                    event = json.loads(line)
+                    self.validate_event(event)
+                except (UnicodeDecodeError, ValueError, TypeError, KeyError) as error:
+                    raise ValueError(f'Invalid Chats history in {path.name} line {number}') from error
+                rows.append(event)
+            state[path] = self.signature(path)
+        rows.sort(key=lambda event: event['seq'])
+        sequences = [event['seq'] for event in rows]
+        if len(sequences) != len(set(sequences)):
+            raise ValueError('Duplicate Chats event sequence')
+        self.rows, self.file_state, self.unterminated = rows, state, unterminated
+        return rows
+
+    def validate_event(self, event: dict) -> None:
+        if not isinstance(event, dict) or not self.EVENT_FIELDS <= event.keys():
+            raise ValueError('bad event fields')
+        if (not ID_RE.fullmatch(str(event['conv'])) or event['field'] not in FIELDS
+                or type(event['client_time']) is not int or event['client_time'] <= 0
+                or type(event['seq']) is not int or event['seq'] <= 0
+                or ('state_time' in event and (type(event['state_time']) is not int or event['state_time'] <= 0))
+                or not isinstance(event['device'], str) or not re.fullmatch(r'[A-Za-z0-9-]{4,64}', event['device'])
+                or not isinstance(event['server_time'], str)
+                or ('browser_device_id' in event and not UUID_RE.fullmatch(str(event['browser_device_id'])))
+                or ('device_name' in event and (not isinstance(event['device_name'], str) or len(event['device_name']) > 32))):
+            raise ValueError('bad event values')
+        parsed = dt.datetime.fromisoformat(event['server_time'].replace('Z', '+00:00'))
+        if parsed.utcoffset() is None:
+            raise ValueError('server_time must include a timezone')
+        json.dumps(event['value'], ensure_ascii=False, separators=(',', ':'))
+
+    def replay(self, store: 'Store') -> None:
+        """Restore the latest journaled value for each field when it is newer than SQLite."""
+        if not self.rows:
+            return
+        with store.lock:
+            self.replay_locked(store)
+
+    def replay_locked(self, store: 'Store') -> None:
+        """Replay while the caller holds the store lock, including after a failed state transaction."""
+        store.db.execute('BEGIN IMMEDIATE')
+        try:
+            for event in self.rows:
+                row = store.db.execute('SELECT seq FROM state WHERE conv=? AND field=?',
+                                       (event['conv'], event['field'])).fetchone()
+                if row and row[0] >= event['seq']:
+                    continue
+                store.db.execute('INSERT OR REPLACE INTO state VALUES (?,?,?,?,?,?)',
+                    (event['conv'], event['field'],
+                     json.dumps(event['value'], ensure_ascii=False, separators=(',', ':')),
+                     event.get('state_time', event['client_time']), event['device'], event['seq']))
+            store.db.execute('COMMIT')
+        except Exception:
+            store.db.execute('ROLLBACK')
+            raise
+
+    def append(self, events: list[dict]) -> None:
+        if not events:
+            return
+        with self.lock:
+            for event in events:
+                self.validate_event(event)
+            path = self.path('events', dt.datetime.fromisoformat(events[0]['server_time'].replace('Z', '+00:00')))
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if self.conflicts():
+                raise OSError('Dropbox has a conflicted Chats journal')
+            previous = self.file_state.get(path)
+            exists = path.exists()
+            if exists != (previous is not None) or (exists and self.signature(path) != previous):
+                raise OSError(f'{path.name} changed before append; retry')
+            payload = b''
+            if path in self.unterminated:
+                payload += b'\n'
+            payload += b''.join(
+                json.dumps(event, ensure_ascii=False, separators=(',', ':')).encode('utf-8') + b'\n'
+                for event in events
+            )
+            flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND
+            fd = os.open(path, flags, 0o600)
+            with os.fdopen(fd, 'ab') as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if previous is None and os.name != 'nt':
+                fd = os.open(self.root, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            self.file_state[path] = self.signature(path)
+            self.unterminated.discard(path)
+            self.rows.extend(events)
+
+    def append_access(self, row: dict) -> None:
+        """Append one request record. Access logging must never break an HTTP response."""
+        when = dt.datetime.fromisoformat(row['time'].replace('Z', '+00:00'))
+        path = self.path('access', when)
+        try:
+            with self.lock:
+                self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+                with os.fdopen(fd, 'ab') as stream:
+                    stream.write(json.dumps(row, ensure_ascii=False, separators=(',', ':')).encode('utf-8') + b'\n')
+                    stream.flush()
+        except OSError as error:
+            log('Chats access log failed', error)
+
+
 class Store:
     """Synced reading state. One row per (conversation, field); last user edit wins."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, journal: ChatsJournal | None = None):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.execute('PRAGMA journal_mode=WAL')
@@ -324,34 +506,81 @@ class Store:
             PRIMARY KEY (conv, field))''')
         self.db.execute('CREATE INDEX IF NOT EXISTS state_seq ON state(seq)')
         self.lock = threading.Lock()
+        self.journal = journal
+        self.journal_error: Exception | None = None
+        self.replay_pending = False
+        if self.journal:
+            try:
+                self.journal.load()
+                self.journal.replay(self)
+            except (OSError, ValueError) as error:
+                self.journal_error = error
+                log('Chats journal unavailable; preserving SQLite state', error)
 
     def seq(self) -> int:
         return self.db.execute('SELECT COALESCE(MAX(seq), 0) FROM state').fetchone()[0]
 
-    def put(self, device: str, changes: list[dict]) -> dict:
-        now = int(time.time() * 1000)
+    def put(self, device: str, changes: list[dict], *, browser_device_id: str | None = None,
+            device_name: str | None = None) -> dict:
+        now = dt.datetime.now(dt.timezone.utc)
+        now_ms = int(now.timestamp() * 1000)
         applied = 0
         with self.lock:
+            if self.journal_error:
+                raise ValueError('Chats journal unavailable') from self.journal_error
+            if self.replay_pending and self.journal:
+                self.journal.replay_locked(self)
+                self.replay_pending = False
             self.db.execute('BEGIN IMMEDIATE')
             try:
-                seq = self.seq()
+                seq = max(self.seq(), self.journal.rows[-1]['seq'] if self.journal and self.journal.rows else 0)
+                accepted = []
+                pending = {}
                 for c in changes:
                     # A device with a fast clock must not win forever: cap edits at server time + 1 min.
-                    t = min(int(c['t']), now + 60_000)
-                    row = self.db.execute('SELECT t, device FROM state WHERE conv=? AND field=?', (c['c'], c['f'])).fetchone()
+                    client_time = int(c['t'])
+                    t = min(client_time, now_ms + 60_000)
+                    key = (c['c'], c['f'])
+                    row = pending.get(key)
+                    if row is None:
+                        row = self.db.execute('SELECT t, device FROM state WHERE conv=? AND field=?', key).fetchone()
                     if row and (row[0], row[1]) >= (t, device):
                         continue
                     seq += 1
-                    self.db.execute('INSERT OR REPLACE INTO state VALUES (?,?,?,?,?,?)',
-                                    (c['c'], c['f'], json.dumps(c['v'], separators=(',', ':')), t, device, seq))
+                    event = {'conv': c['c'], 'field': c['f'], 'value': c['v'],
+                        'client_time': client_time, 'device': device, 'seq': seq, 'server_time': now.isoformat(),
+                        'state_time': t,
+                        **({'browser_device_id': browser_device_id} if browser_device_id else {}),
+                        **({'device_name': device_name} if device_name else {})}
+                    accepted.append(event)
+                    pending[key] = (t, device)
                     applied += 1
+                if self.journal and accepted:
+                    self.journal.append(accepted)
+                for event in accepted:
+                    self.db.execute('INSERT OR REPLACE INTO state VALUES (?,?,?,?,?,?)',
+                        (event['conv'], event['field'],
+                         json.dumps(event['value'], ensure_ascii=False, separators=(',', ':')),
+                         event['state_time'], event['device'], event['seq']))
                 self.db.execute('COMMIT')
             except Exception:
                 self.db.execute('ROLLBACK')
+                if self.journal and accepted:
+                    self.replay_pending = True
+                    try:
+                        self.journal.replay_locked(self)
+                        self.replay_pending = False
+                    except sqlite3.Error as error:
+                        log('Chats SQLite replay deferred', error)
                 raise
         return {'applied': applied, 'seq': seq}
 
     def since(self, seq: int, limit: int = 5000) -> dict:
+        if self.replay_pending and self.journal:
+            with self.lock:
+                if self.replay_pending:
+                    self.journal.replay_locked(self)
+                    self.replay_pending = False
         if seq > self.seq():  # server store was reset: resend everything
             seq = 0
         rows = self.db.execute('SELECT conv, field, value, t, device, seq FROM state WHERE seq > ? ORDER BY seq LIMIT ?',
@@ -377,6 +606,78 @@ def validate_changes(body: dict) -> tuple[str, list[dict]]:
     return device, changes
 
 
+class DeviceStore:
+    """Keep the shared browser identity and its explicitly chosen display name."""
+
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('''CREATE TABLE IF NOT EXISTS devices (
+            id TEXT PRIMARY KEY, name TEXT, user_agent TEXT NOT NULL,
+            first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL)''')
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def valid_id(device_id: str) -> bool:
+        return isinstance(device_id, str) and UUID_RE.fullmatch(device_id) is not None
+
+    @staticmethod
+    def valid_name(name: str) -> str:
+        if not isinstance(name, str):
+            raise ValueError('bad device name')
+        name = name.strip()
+        if not 1 <= len(name) <= 32 or any(ord(char) < 32 or ord(char) == 127 for char in name):
+            raise ValueError('device name must be 1–32 characters')
+        return name
+
+    def get(self, device_id: str) -> dict | None:
+        with self.lock:
+            row = self.db.execute(
+                'SELECT id, name, user_agent, first_seen, last_seen FROM devices WHERE id=?',
+                (device_id,),
+            ).fetchone()
+        return dict(zip(('device_id', 'name', 'user_agent', 'first_seen', 'last_seen'), row)) if row else None
+
+    def seen(self, device_id: str, name: str | None, user_agent: str, now: int) -> dict:
+        """Update activity metadata; sync-provided names never rename a registered device."""
+        if not self.valid_id(device_id):
+            raise ValueError('bad browser device id')
+        user_agent = user_agent[:1024] if isinstance(user_agent, str) else ''
+        with self.lock:
+            self.db.execute('''INSERT INTO devices (id, name, user_agent, first_seen, last_seen)
+                VALUES (?, NULL, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    user_agent=CASE WHEN excluded.user_agent='' THEN devices.user_agent ELSE excluded.user_agent END,
+                    last_seen=MAX(devices.last_seen, excluded.last_seen)''',
+                (device_id, user_agent, now, now))
+            row = self.db.execute(
+                'SELECT id, name, user_agent, first_seen, last_seen FROM devices WHERE id=?',
+                (device_id,),
+            ).fetchone()
+        return dict(zip(('device_id', 'name', 'user_agent', 'first_seen', 'last_seen'), row))
+
+    def set_name(self, device_id: str, name: str, user_agent: str, now: int) -> dict:
+        """Set a name only when the browser explicitly submits the rename form."""
+        if not self.valid_id(device_id):
+            raise ValueError('bad browser device id')
+        name = self.valid_name(name)
+        user_agent = user_agent[:1024] if isinstance(user_agent, str) else ''
+        with self.lock:
+            self.db.execute('''INSERT INTO devices (id, name, user_agent, first_seen, last_seen)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    user_agent=CASE WHEN excluded.user_agent='' THEN devices.user_agent ELSE excluded.user_agent END,
+                    last_seen=MAX(devices.last_seen, excluded.last_seen)''',
+                (device_id, name, user_agent, now, now))
+            row = self.db.execute(
+                'SELECT id, name, user_agent, first_seen, last_seen FROM devices WHERE id=?',
+                (device_id,),
+            ).fetchone()
+        return dict(zip(('device_id', 'name', 'user_agent', 'first_seen', 'last_seen'), row))
+
+
 class Service:
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -384,7 +685,10 @@ class Service:
         self.local: dict[str, dict] = {}
         self.local_ok = 0
         self.upstreams = [Upstream(u['name'], u['url']) for u in cfg['upstreams']]
-        self.store = Store(cfg['db'])
+        self.chats_journal = (ChatsJournal(cfg['chats_data'])
+                              if cfg.get('host') == 'plutonium' and cfg.get('chats_data') else None)
+        self.store = Store(cfg['db'], self.chats_journal)
+        self.devices = DeviceStore(cfg['db'])
         self.lock = threading.Lock()
         self.refresh_lock = threading.Lock()
         self.upstream_at = self.local_at = 0.0
@@ -520,6 +824,7 @@ def make_handler(svc: Service):
                   '/home.js': BASE / 'home' / 'app.js', '/icons.svg': BASE / 'home' / 'icons.svg',
                   '/view': BASE / 'home' / 'view.html', '/view.js': BASE / 'home' / 'view.js', '/view.css': BASE / 'home' / 'view.css',
                   '/shared/theme.css': SHARED / 'theme.css', '/shared/theme.js': SHARED / 'theme.js',
+                  '/shared/device.js': SHARED / 'device.js',
                   **{f'/shared/fonts/{p.name}': p for p in (SHARED / 'fonts').glob('*.woff2')}}
     app_csp = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
                "connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; "
@@ -532,6 +837,54 @@ def make_handler(svc: Service):
         server_version = 'acv'
         sys_version = ''
         protocol_version = 'HTTP/1.1'
+
+        def handle_one_request(self):
+            self._request_started = time.perf_counter()
+            self._response_status = 0
+            self._response_stale = None
+            self._serving_host = cfg['host']
+            self._access_written = False
+            try:
+                super().handle_one_request()
+            except (ConnectionError, TimeoutError):
+                raise
+
+        def end_headers(self):
+            self.log_access()
+            super().end_headers()
+
+        def log_access(self):
+            path = urlsplit(getattr(self, 'path', '')).path
+            if (self._access_written or not self._response_status or
+                    not (path.startswith('/chats/api/') or path == '/api/device') or not svc.chats_journal):
+                return
+            self._access_written = True
+            try:
+                cookie = SimpleCookie(self.headers.get('Cookie', ''))
+                browser = cookie.get('personal-apps-device')
+                device_id = browser.value if browser else None
+                device = svc.devices.get(device_id) if device_id and svc.devices.valid_id(device_id) else None
+                match = re.match(r'^/chats/api/c/([^/]+)$', path)
+                row = {'time': dt.datetime.now(dt.timezone.utc).isoformat(), 'route': path,
+                       'chat_id': match[1] if match else None, 'status': self._response_status,
+                       'ms': round((time.perf_counter() - self._request_started) * 1000, 1),
+                       'device': device_id if device else None,
+                       'device_name': device['name'] if device else None,
+                       'serving_host': self._serving_host, 'stale': self._response_stale}
+                svc.chats_journal.append_access(row)
+            except Exception as error:
+                log('Chats access log failed', error)
+
+        def send_response(self, code, message=None):
+            self._response_status = code
+            super().send_response(code, message)
+
+        def send_header(self, keyword, value):
+            if keyword.lower() == 'x-chat-stale':
+                self._response_stale = value == '1'
+            elif keyword.lower() == 'x-chat-host':
+                self._serving_host = value
+            super().send_header(keyword, value)
 
         def log_message(self, fmt, *args):
             if cfg.get('verbose'):
@@ -578,6 +931,57 @@ def make_handler(svc: Service):
             return (self.headers.get('Origin', '').rstrip('/') == expected
                     and self.headers.get('Sec-Fetch-Site', 'same-origin') == 'same-origin')
 
+        def device_origin(self) -> bool:
+            host = self.headers.get('Host', '')
+            expected = f'http://{host}' if cfg['dev'] and host in local_hosts else (
+                cfg['home_origin'].rstrip('/') if host == home_host else origin)
+            supplied = self.headers.get('Origin')
+            fetch_site = self.headers.get('Sec-Fetch-Site', 'none')
+            return (not supplied or supplied.rstrip('/') == expected) and fetch_site in ('same-origin', 'none')
+
+        def device_cookie(self):
+            cookies = SimpleCookie(self.headers.get('Cookie', ''))
+            item = cookies.get('personal-apps-device')
+            value = item.value if item else ''
+            if not svc.devices.valid_id(value):
+                value = str(uuid.uuid4())
+            return value, not item or item.value != value
+
+        def device_api(self, method):
+            if not self.device_origin():
+                return self.deny(403, 'cross-origin')
+            if method == 'POST' and not self.headers.get('Origin'):
+                return self.deny(403, 'cross-origin')
+            device_id, new_cookie = self.device_cookie()
+            now = int(time.time())
+            user_agent = self.headers.get('User-Agent', '')
+            try:
+                if method == 'GET':
+                    data = svc.devices.seen(device_id, None, user_agent, now)
+                else:
+                    if self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
+                        return self.deny(415, 'json only')
+                    size = int(self.headers.get('Content-Length') or 0)
+                    if not 0 < size <= 4096 or self.headers.get('Transfer-Encoding'):
+                        return self.deny(413, 'invalid body size')
+                    raw = self.rfile.read(size)
+                    if len(raw) != size:
+                        return self.deny(400, 'incomplete request body')
+                    body = json.loads(raw)
+                    if not isinstance(body, dict) or set(body) != {'name'}:
+                        return self.deny(400, 'expected device name')
+                    data = svc.devices.set_name(device_id, body['name'], user_agent, now)
+            except (ValueError, TypeError, json.JSONDecodeError) as error:
+                return self.deny(400, str(error))
+            except (OSError, sqlite3.Error):
+                return self.deny(503, 'device storage unavailable')
+            headers = {}
+            if new_cookie:
+                secure = '; Secure' if not cfg['dev'] else ''
+                headers['Set-Cookie'] = (f'personal-apps-device={device_id}; Path=/; Max-Age=315360000; '
+                                         f'HttpOnly; SameSite=Lax{secure}')
+            return self.json(data, headers=headers)
+
         def do_HEAD(self):
             self.do_GET()
 
@@ -586,6 +990,8 @@ def make_handler(svc: Service):
                 return self.deny(403, 'forbidden')
             url = urlsplit(self.path)
             path, query = url.path, parse_qs(url.query)
+            if path == '/api/device':
+                return self.device_api('GET')
             if self.headers.get('Host') == home_host:
                 return self.home(url)
             if path.startswith(('/chats/api/', '/swipe/api/')):
@@ -700,7 +1106,8 @@ def make_handler(svc: Service):
                 return self.deny(400, 'bad id')
             entry = svc.by_id.get(cid)
             if entry and self.headers.get('If-None-Match') == etag(entry):
-                return self.send(304, b'', headers={'ETag': etag(entry), 'X-Chat-Host': entry['host']})
+                return self.send(304, b'', headers={'ETag': etag(entry), 'X-Chat-Host': entry['host'],
+                                                    'X-Chat-Stale': '0'})
             found = svc.content(cid)
             if not found:
                 return self.deny(404 if not entry else 502, 'unavailable')
@@ -718,6 +1125,8 @@ def make_handler(svc: Service):
                 return self.deny(403, 'forbidden')
             url = urlsplit(self.path)
             path = url.path
+            if path == '/api/device':
+                return self.device_api('POST')
             if self.headers.get('Host') == home_host or path not in ('/chats/api/state', '/swipe/api/events'):
                 return self.deny(404, 'not found')
             if not self.same_origin():
@@ -744,7 +1153,21 @@ def make_handler(svc: Service):
                 device, changes = validate_changes(body)
             except (ValueError, TypeError, AttributeError) as error:
                 return self.deny(400, str(error))
-            self.json(svc.store.put(device, changes))
+            cookie = SimpleCookie(self.headers.get('Cookie', ''))
+            browser = cookie.get('personal-apps-device')
+            browser_device_id = browser.value if browser else None
+            if not svc.devices.valid_id(browser_device_id):
+                browser_device_id = None
+            device_name = None
+            if browser_device_id and svc.devices.valid_id(browser_device_id):
+                registered = svc.devices.seen(browser_device_id, None, self.headers.get('User-Agent', ''), int(time.time()))
+                device_name = registered['name']
+            try:
+                self.json(svc.store.put(device, changes, browser_device_id=browser_device_id,
+                                        device_name=device_name))
+            except (OSError, ValueError) as error:
+                log('Chats journal unavailable', error)
+                self.deny(503, 'Chats storage unavailable')
 
     return Handler
 

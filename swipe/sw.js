@@ -4,7 +4,7 @@ const CACHE = 'swipe-shell-__VERSION__';
 const SHELL = [
   '/swipe/', '/swipe/style.css', '/swipe/app.js', '/swipe/sync.js', '/swipe/model.js',
   '/swipe/markdown.js', '/swipe/manifest.webmanifest', '/swipe/icon.svg',
-  '/shared/idb.js', '/shared/theme.css', '/shared/theme.js', '/shared/vendor/marked.esm.js',
+  '/shared/idb.js', '/shared/theme.css', '/shared/theme.js', '/shared/device.js', '/shared/vendor/marked.esm.js',
   '/shared/fonts/literata-latin-wght-normal.woff2', '/shared/fonts/literata-latin-ext-wght-normal.woff2',
   '/shared/fonts/literata-latin-wght-italic.woff2', '/shared/fonts/ibm-plex-sans-latin-wght-normal.woff2',
 ];

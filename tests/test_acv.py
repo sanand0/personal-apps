@@ -133,6 +133,107 @@ class Sync(unittest.TestCase):
             with self.assertRaises(ValueError):
                 acv.validate_changes(bad)
 
+    def test_chats_journal_precedes_state_and_replays_capped_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            journal = acv.ChatsJournal(root / 'chats')
+            store = acv.Store(root / 'state.sqlite', journal)
+            future = int(time.time() * 1000) + 10 * 86400_000
+            result = store.put('dev-a', [{'c': 'conv-0001', 'f': 'pos', 'v': 7, 't': future}],
+                               browser_device_id='12345678-1234-1234-1234-123456789abc')
+            event = json.loads(next((root / 'chats').glob('events-*.jsonl')).read_text().splitlines()[0])
+            self.assertEqual(result['applied'], 1)
+            self.assertEqual(event['client_time'], future)
+            self.assertLess(event['state_time'], future)
+            store.db.close()
+            db = root / 'state.sqlite'
+            db.unlink()
+            replayed = acv.Store(db, acv.ChatsJournal(root / 'chats'))
+            self.assertEqual(replayed.since(0)['rows'][0]['t'], event['state_time'])
+            replayed.db.close()
+
+    def test_chats_journal_ordered_batch_and_tail_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            journal = acv.ChatsJournal(root / 'chats')
+            store = acv.Store(root / 'state.sqlite', journal)
+            changes = [{'c': 'conv-0001', 'f': 'pos', 'v': 1, 't': 2000},
+                       {'c': 'conv-0001', 'f': 'pos', 'v': 2, 't': 1000}]
+            self.assertEqual(store.put('dev-a', changes)['applied'], 1)
+            path = next((root / 'chats').glob('events-*.jsonl'))
+            with path.open('ab') as stream:
+                stream.write(b'{"broken":')
+            partial = b'{"broken":'
+            partial_path = path.with_suffix(f'.{acv.hashlib.sha256(partial).hexdigest()[:16]}.partial')
+            partial_path.write_bytes(partial)
+            store.db.close()
+            recovered = acv.ChatsJournal(root / 'chats')
+            recovered.load()
+            self.assertEqual(len(recovered.rows), 1)
+            self.assertEqual(list((root / 'chats').glob('*.partial'))[0].read_bytes(), b'{"broken":')
+            recovered.append([{'conv': 'conv-0002', 'field': 'read', 'value': True, 'client_time': 3000,
+                               'device': 'dev-a', 'seq': 2, 'server_time': acv.dt.datetime.now(acv.dt.timezone.utc).isoformat()}])
+            self.assertTrue(path.read_bytes().endswith(b'\n'))
+
+    def test_valid_unterminated_event_is_retained_before_append(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'chats'
+            root.mkdir()
+            path = root / 'events-2026-12.jsonl'
+            event = {'conv': 'conv-0001', 'field': 'read', 'value': True, 'client_time': 1,
+                     'device': 'dev-a', 'seq': 1, 'server_time': acv.dt.datetime.now(acv.dt.timezone.utc).isoformat()}
+            path.write_text(json.dumps(event))
+            journal = acv.ChatsJournal(root)
+            journal.load()
+            next_event = event | {'conv': 'conv-0002', 'seq': 2}
+            journal.append([next_event])
+            lines = path.read_text().splitlines()
+            self.assertEqual([json.loads(line)['seq'] for line in lines], [1, 2])
+
+    def test_journal_append_precedes_sqlite_upsert(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            journal = acv.ChatsJournal(root / 'chats')
+            store = acv.Store(root / 'state.sqlite', journal)
+            append = journal.append
+
+            def check_then_append(events):
+                self.assertIsNone(store.db.execute('SELECT 1 FROM state WHERE conv=?', ('conv-0001',)).fetchone())
+                append(events)
+
+            journal.append = check_then_append
+            store.put('dev-a', [{'c': 'conv-0001', 'f': 'read', 'v': True, 't': 1}])
+            self.assertEqual(store.since(0)['rows'][0]['v'], True)
+            store.db.close()
+
+    def test_broken_journal_preserves_reads_and_blocks_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = acv.Store(root / 'state.sqlite')
+            store.put('dev-a', [{'c': 'conv-0001', 'f': 'read', 'v': True, 't': 1}])
+            store.db.close()
+            journal_root = root / 'chats'
+            journal_root.mkdir()
+            (journal_root / 'events-2026-12.jsonl').write_text('{"invalid":true}\n')
+            recovered = acv.Store(root / 'state.sqlite', acv.ChatsJournal(journal_root))
+            self.assertEqual(recovered.since(0)['rows'][0]['v'], True)
+            with self.assertRaisesRegex(ValueError, 'journal unavailable'):
+                recovered.put('dev-a', [{'c': 'conv-0002', 'f': 'read', 'v': True, 't': 1}])
+            recovered.db.close()
+
+    def test_post_append_sqlite_failure_replays_in_same_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            journal = acv.ChatsJournal(root / 'chats')
+            store = acv.Store(root / 'state.sqlite', journal)
+            store.db.execute("CREATE TRIGGER fail_state BEFORE INSERT ON state BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+            with self.assertRaises(Exception):
+                store.put('dev-a', [{'c': 'conv-0001', 'f': 'read', 'v': True, 't': 1234}])
+            store.db.execute('DROP TRIGGER fail_state')
+            self.assertEqual(store.since(0)['rows'][0]['v'], True)
+            self.assertEqual(store.since(0)['seq'], 1)
+            store.db.close()
+
 
 class Http(unittest.TestCase):
     """Run the real handler on loopback with an upstream mirror served by http.server."""
@@ -162,7 +263,7 @@ class Http(unittest.TestCase):
         cfg.update(docs=local_docs, cache=tmp / 'cache', db=tmp / 'state.sqlite', host='plutonium', users=[cls.USER],
                    origin=cls.ORIGIN, upstreams=[{'name': 'graphene', 'url': f'http://127.0.0.1:{cls.upstream.server_port}'}])
         cfg.update(home_origin='https://plutonium.example', tailrun_origin='https://plutonium.example:10000',
-                   swipe=tmp / 'swipe')
+                   swipe=tmp / 'swipe', chats_data=tmp / 'chats')
         cls.svc = acv.Service(cfg)
         cls.svc.refresh_local()
         for u in cls.svc.upstreams:
@@ -186,6 +287,26 @@ class Http(unittest.TestCase):
         data = r.read()
         conn.close()
         return r.status, dict(r.getheaders()), data
+
+    def test_device_identity_cookie_and_explicit_rename(self):
+        status, headers, body = self.req('GET', '/api/device')
+        self.assertEqual(status, 200)
+        cookie = headers['Set-Cookie']
+        self.assertIn('personal-apps-device=', cookie)
+        self.assertIn('Max-Age=315360000', cookie)
+        self.assertIn('HttpOnly', cookie)
+        self.assertIn('SameSite=Lax', cookie)
+        self.assertIn('Secure', cookie)
+        identity = json.loads(body)
+        self.assertTrue(acv.DeviceStore.valid_id(identity['device_id']))
+        self.assertIsNone(identity['name'])
+
+        status, _, body = self.req('POST', '/api/device', json.dumps({'name': 'Desk laptop'}), headers={
+            'Origin': self.ORIGIN, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json',
+            'Cookie': cookie.split(';', 1)[0],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['name'], 'Desk laptop')
 
     def test_origins_launcher_edits_and_namespaced_routes(self):
         home = {'Host': 'plutonium.example'}
@@ -309,6 +430,21 @@ class Http(unittest.TestCase):
         self.assertEqual((status, json.loads(data)['applied']), (200, 1))
         rows = json.loads(self.req('GET', '/chats/api/state?since=0')[2])['rows']
         self.assertEqual(rows[0]['v'], {'m': 1})
+
+    def test_access_journal_records_chat_reads(self):
+        device_id = '12345678-1234-1234-1234-123456789abc'
+        self.svc.devices.set_name(device_id, 'Laptop', 'test-agent', int(time.time()))
+        status, _, _ = self.req('GET', '/chats/api/c/6b0d55bc-5480-83ec-9d0e-12bafd863631',
+                                headers={'Cookie': f'personal-apps-device={device_id}'})
+        self.assertEqual(status, 200)
+        path = next((Path(self.tmp.name) / 'chats').glob('access-*.jsonl'))
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        row = next((row for row in reversed(rows) if row['route'].startswith('/chats/api/c/')), None)
+        self.assertIsNotNone(row, rows)
+        self.assertEqual((row['chat_id'], row['status'], row['device_name']),
+                         ('6b0d55bc-5480-83ec-9d0e-12bafd863631', 200, 'Laptop'))
+        self.assertIn('serving_host', row)
+        self.assertIs(row['stale'], False)
 
 
 if __name__ == '__main__':

@@ -168,5 +168,12 @@ kbd { font: .72rem ui-monospace, monospace; border: 1px solid var(--line); borde
 #help dl { display: grid; grid-template-columns: auto 1fr; gap: .45rem 1rem; margin: .5rem 0 0; }
 #help dt { white-space: nowrap; }
 #help dd { margin: 0; color: var(--muted); }
+#settings-dialog { width: min(26rem, calc(100vw - 2rem)); padding: 0 1.1rem 1rem; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 1rem; font: .9rem/1.4 var(--sans); }
+#settings-dialog::backdrop { background: #0006; }
+#settings-dialog header { display: flex; align-items: center; border: 0; padding: .5rem 0 0; }
+#settings-dialog h2 { font: 700 .8rem var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 auto 0 0; }
+#settings-dialog p { display: flex; justify-content: space-between; gap: 1rem; }
+#settings-dialog output { color: var(--muted); overflow-wrap: anywhere; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (pointer: coarse) { #keys { display: none; } }

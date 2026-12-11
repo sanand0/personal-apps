@@ -1,5 +1,6 @@
 import { documentStore } from '/shared/idb.js';
 import { empty } from './model.js';
+import { deviceNameForSync } from '/shared/device.js';
 
 export const db = (update) => access('swipe', update);
 const access = documentStore('personal-apps-swipe');
@@ -40,10 +41,14 @@ async function updateEvents() {
     const state = await db();
     const outgoing = state.pending.filter((event) => !event.acked).slice(0, 25);
     const url = `${api}events?since=${state.cursor}&head=${encodeURIComponent(state.head ?? '')}`;
-    const response = await request(url, outgoing.length ? {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ events: outgoing }),
-    } : {});
+    let options = {};
+    if (outgoing.length) {
+      options = {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ events: outgoing, ...await deviceNameForSync() }),
+      };
+    }
+    const response = await request(url, options);
     const update = await response.json();
     await db((latest) => {
       // Other tabs and the service worker can complete sync while this request is in flight.

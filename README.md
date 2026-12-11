@@ -92,6 +92,15 @@ graphene (primary)                            plutonium (canonical origin)      
 - Offline: the app shell is in the service worker. The index and reading state are kept forever; chats are kept 7 days after last access unless starred. Star a chat (the ☆ on each row, or the ⋮ menu) to keep it offline on every device: stars sync like reading state. The *Starred* filter lists them in your own order: drag a row to rearrange (touch: press and hold, then drag; keyboard: focus it and press Alt+↑/↓). The order is the star value itself, so a move rewrites only that chat and reorders on two devices merge. Recent and updated chats are prefetched.
 - Sync: local first, debounced, retried with backoff and on reconnect. Merges per chat and field by the time of the actual user edit.
 
+### Reading activity and device names
+
+Plutonium keeps two private monthly JSONL logs in `~/Dropbox/Apps/chats/`, using UTC months.
+
+- `events-YYYY-MM.jsonl` preserves every accepted reading-state edit with `conv`, `field`, `value`, `client_time`, `state_time` (the timestamp used to resolve edits), `device`, `seq`, and `server_time`. Named browsers also include `browser_device_id` and `device_name`. Plutonium flushes edits to the journal before updating SQLite and replays journal entries that SQLite has yet to apply. An incomplete final line is quarantined before new writes.
+- `access-YYYY-MM.jsonl` records `time`, `route`, `chat_id`, `status`, `ms`, `device`, `device_name`, `serving_host`, and `stale`. Requests to `/chats/api/c/<id>` show fetches and revalidations. Offline reads use the browser cache.
+
+Name a browser once for the launcher, Chats and Swipe. Rename it in any app’s settings. Each browser keeps its existing sync identity and receives a host-only cookie for the shared name. The same-origin `/api/device` endpoint works on both ports. The `devices` table in `state.sqlite` maps the browser ID to its name, user agent, first seen and last seen.
+
 ## Deploy and verify
 
 Run from `~/code/personal-apps` on Graphene.
@@ -105,7 +114,7 @@ just deploy       # normal redeploy: tests, Graphene mirror, Plutonium, Chats sm
 ```
 
 - Plutonium Git worktree is `C:\code\personal-apps`; `C:\code\personal-apps.live` is the replaceable deployment. The existing limited `AIChatViewer` task runs `deploy/serve.cmd` and logs to `%LOCALAPPDATA%\ai-chat-viewer\serve.log`.
-- Chats keeps `~/.local/share/ai-chat-viewer/state.sqlite`, the legacy config directory, and the existing browser origin, manifest ID and IndexedDB. Chats' API is under `/chats/api/`; the pre-`/chats/` paths (`/api/...`, `/app/`, the root `/sw.js`) are retired.
+- Chats keeps `~/.local/share/ai-chat-viewer/state.sqlite`, the legacy config directory, and the existing browser origin, manifest ID and IndexedDB. Chats' API is under `/chats/api/`. The old reading-state route `/api/state`, `/app/` and the root `/sw.js` are retired.
 - Graphene serves `~/.local/share/ai-chat-viewer/www` directly on :8443. Check `systemctl --user status ai-chat-viewer-index.path ai-chat-viewer-index.timer` or `journalctl --user -u ai-chat-viewer-index`. The units point at the renamed checkout.
 - `just e2e` uses CDP and includes a live mirror interruption test by default. Set `ONLY=sw,offline,listen,sync,security` for browser checks without simulating a mirror outage. Run `node tests/swipe-e2e.mjs <test-origin>` against a synthetic fixture with the three card questions named in the test. Both accept `CDP_URL`.
 - To add an app, give it a directory and its own service worker scope. Register its static assets and API routes in `make_handler` and add a launcher shortcut. Link `/shared/theme.css` and load `/shared/theme.js` (a classic script after the `theme-color` metas) for the common palette, fonts and themes (use its tokens: `--bg`, `--surface`, `--ink`, `--muted`, `--line`, `--accent`, `--ok`, …), cache the `/shared/` files it uses in the app's service worker, and link back to the launcher at `https://<host>/`, as Chats and Swipe do. Chats lives in `app/`; Swipe lives in `swipe/`. `shared/` holds what both use: the palette (`theme.css`), the theme setting (`theme.js`: Auto, Paper, Sepia, Dark, Black; one setting for Chats and Swipe since they share an origin, set in Chats' Reading settings or by Swipe's and the launcher's ◐ button), fonts, the Markdown parser (`vendor/marked.esm.js`) and the IndexedDB transaction helper (`idb.js`). A change under `shared/` reinstalls every app's offline shell.
