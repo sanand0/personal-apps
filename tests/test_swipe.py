@@ -64,6 +64,21 @@ class SwipeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'target'):
             reopened.sync(4, [undo | {'id': 'evt-5', 'device': 'laptop'}])
 
+    def test_named_browser_does_not_change_event_identity(self):
+        identity = {'browser_device_id': 'bf5effc9-78e4-46ab-8487-359101b380ad'}
+        vote = self.event()
+        first = self.store.sync(0, [vote], device_name='Reading tablet', **identity)['events'][0]
+        self.assertEqual((first['device'], first['device_name']), ('phone', 'Reading tablet'))
+        self.assertEqual(first['browser_device_id'], identity['browser_device_id'])
+
+        reopened = SwipeStore(self.root, self.cache)
+        retry = reopened.sync(0, [vote], device_name='Kitchen tablet', **identity)
+        self.assertEqual(retry['ack'], ['evt-1'])
+        self.assertEqual(retry['events'], [first])
+        undo = self.event('evt-2', seen=1, op='undo', target='evt-1')
+        next_event = reopened.sync(1, [undo], device_name='Kitchen tablet', **identity)['events'][0]
+        self.assertEqual((next_event['target'], next_event['device_name']), ('evt-1', 'Kitchen tablet'))
+
     def test_preserve_concurrent_answers_against_old_revision(self):
         self.write_deck(question='Revised after both went offline?')
         phone = self.event(option='a')

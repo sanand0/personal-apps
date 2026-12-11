@@ -285,7 +285,7 @@ class SwipeStore:
             event['target'] = row['target']
         return event
 
-    def sync(self, since, batch=(), head=None):
+    def sync(self, since, batch=(), head=None, *, browser_device_id=None, device_name=None):
         """Acknowledge only after fsync. IDs deduplicate requests even after a process restart."""
         with self.lock:
             self.load_journal()
@@ -317,6 +317,10 @@ class SwipeStore:
                         elif target['op'] == 'undo' or any(target[k] != event[k] for k in ('device', 'card', 'rev')):
                             raise ValueError('invalid undo target')
                     event.update(seq=last + len(incoming) + 1, accepted=now.isoformat())
+                    if browser_device_id:
+                        event['browser_device_id'] = browser_device_id
+                    if device_name:
+                        event['device_name'] = device_name
                     incoming[key] = event
                 acks.append(key)
             if incoming:

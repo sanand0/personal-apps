@@ -947,6 +947,17 @@ def make_handler(svc: Service):
                 value = str(uuid.uuid4())
             return value, not item or item.value != value
 
+        def sync_device(self):
+            cookie = SimpleCookie(self.headers.get('Cookie', '')).get('personal-apps-device')
+            if not cookie or not svc.devices.valid_id(cookie.value):
+                return {}
+            try:
+                device = svc.devices.seen(cookie.value, None, self.headers.get('User-Agent', ''), int(time.time()))
+            except (OSError, sqlite3.Error) as error:
+                log('Device metadata unavailable', error)
+                return {}
+            return {'browser_device_id': cookie.value, 'device_name': device['name']}
+
         def device_api(self, method):
             if not self.device_origin():
                 return self.deny(403, 'cross-origin')
@@ -1066,8 +1077,9 @@ def make_handler(svc: Service):
                         return self.send(304, headers={'ETag': tag, 'Cache-Control': 'no-store'})
                     return self.json(deck, headers={'ETag': tag})
                 if path == '/swipe/api/events':
+                    device = self.sync_device() if batch else {}
                     return self.json(svc.swipe.sync(int(query.get('since', ['0'])[0]), batch,
-                                                    query.get('head', [None])[0]))
+                                                    query.get('head', [None])[0], **device))
                 if path.startswith('/swipe/api/media/'):
                     revision, _, name = path.removeprefix('/swipe/api/media/').partition('/')
                     body, kind = svc.swipe.media(unquote(name), revision)
@@ -1153,18 +1165,8 @@ def make_handler(svc: Service):
                 device, changes = validate_changes(body)
             except (ValueError, TypeError, AttributeError) as error:
                 return self.deny(400, str(error))
-            cookie = SimpleCookie(self.headers.get('Cookie', ''))
-            browser = cookie.get('personal-apps-device')
-            browser_device_id = browser.value if browser else None
-            if not svc.devices.valid_id(browser_device_id):
-                browser_device_id = None
-            device_name = None
-            if browser_device_id and svc.devices.valid_id(browser_device_id):
-                registered = svc.devices.seen(browser_device_id, None, self.headers.get('User-Agent', ''), int(time.time()))
-                device_name = registered['name']
             try:
-                self.json(svc.store.put(device, changes, browser_device_id=browser_device_id,
-                                        device_name=device_name))
+                self.json(svc.store.put(device, changes, **self.sync_device()))
             except (OSError, ValueError) as error:
                 log('Chats journal unavailable', error)
                 self.deny(503, 'Chats storage unavailable')

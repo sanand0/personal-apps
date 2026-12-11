@@ -99,7 +99,7 @@ Plutonium keeps two private monthly JSONL logs in `~/Dropbox/Apps/chats/`, using
 - `events-YYYY-MM.jsonl` preserves every accepted reading-state edit with `conv`, `field`, `value`, `client_time`, `state_time` (the timestamp used to resolve edits), `device`, `seq`, and `server_time`. Named browsers also include `browser_device_id` and `device_name`. Plutonium flushes edits to the journal before updating SQLite and replays journal entries that SQLite has yet to apply. An incomplete final line is quarantined before new writes.
 - `access-YYYY-MM.jsonl` records `time`, `route`, `chat_id`, `status`, `ms`, `device`, `device_name`, `serving_host`, and `stale`. Requests to `/chats/api/c/<id>` show fetches and revalidations. Offline reads use the browser cache.
 
-Name a browser once for the launcher, Chats and Swipe. Rename it in any app’s settings. Each browser keeps its existing sync identity and receives a host-only cookie for the shared name. The same-origin `/api/device` endpoint works on both ports. The `devices` table in `state.sqlite` maps the browser ID to its name, user agent, first seen and last seen.
+Name a browser once for the launcher, Chats and Swipe. Rename it in any app’s settings. Each browser keeps its existing sync identity and receives a host-only cookie for the shared name. The same-origin `/api/device` endpoint works on both ports. The `devices` table in `state.sqlite` maps the browser ID to its name, user agent, first seen and last seen. New Swipe decisions include the browser ID and its name at acceptance when available.
 
 ## Deploy and verify
 

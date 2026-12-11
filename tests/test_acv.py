@@ -431,6 +431,23 @@ class Http(unittest.TestCase):
         rows = json.loads(self.req('GET', '/chats/api/state?since=0')[2])['rows']
         self.assertEqual(rows[0]['v'], {'m': 1})
 
+    def test_swipe_uses_browser_registry_name_for_new_decisions(self):
+        swipe = self.svc.cfg['swipe']
+        swipe.mkdir(exist_ok=True)
+        (swipe / 'pending.jsonl').write_text('{"id":"example","question":"Which?","a":"A","b":"B"}\n')
+        card = json.loads(self.req('GET', '/swipe/api/deck')[2])['cards'][0]
+        browser = 'bf5effc9-78e4-46ab-8487-359101b380ad'
+        self.svc.devices.set_name(browser, 'Reading tablet', 'test-agent', int(time.time()))
+        event = {'id': 'named-vote', 'device': 'legacy-phone', 'op': 'vote', 'seen': 0,
+                 'snapshot': card, 'rev': card['rev'], 'option': 'a', 'time': '2026-12-08T09:42:00+08:00'}
+        status, _, body = self.req('POST', '/swipe/api/events', json.dumps({
+            'device_name': 'Wrong name', 'events': [event],
+        }), {'Origin': self.ORIGIN, 'Content-Type': 'application/json', 'Cookie': f'personal-apps-device={browser}'})
+        self.assertEqual(status, 200)
+        accepted = json.loads(body)['events'][-1]
+        self.assertEqual((accepted['device'], accepted['browser_device_id'], accepted['device_name']),
+                         ('legacy-phone', browser, 'Reading tablet'))
+
     def test_access_journal_records_chat_reads(self):
         device_id = '12345678-1234-1234-1234-123456789abc'
         self.svc.devices.set_name(device_id, 'Laptop', 'test-agent', int(time.time()))
