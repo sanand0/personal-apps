@@ -1,7 +1,7 @@
 import { db, empty, getJSON, history as fetchHistory, onRemoteSync, postJSON, searchArchive, sync, waitForChange } from './sync.js';
 import {
   addDays, daysBetween, displayText, dueState, filterSort, fmtDate, isOpen, isoDate, keyOf, matches, newId, opId,
-  project, ref, relDay, resultOf, setResult, source, splitCapture, splitPrefix, withCaptureDate,
+  project, ref, relDay, resultOf, setResult, source, splitPrefix, withCaptureDate,
 } from './model.js';
 import { element, markdown, reference } from '/swipe/markdown.js';
 import { deviceName, initializeDevice, openDeviceNameDialog } from '/shared/device.js';
@@ -16,9 +16,11 @@ let items = [];
 let selectedKey, openKey, editingKey, historyKey, histories = {};
 let syncError = '', syncTimer, backoff = 2000, toastTimer, toastUndo, deferRender = false;
 const ghosts = new Map();       // key -> {afterKey, view, list}: changed this session, still shown where it was
-const drafts = {};              // key -> unsaved text in an open task's editor (survives re-renders)
+const drafts = {};              // key -> unsaved text in an open task's editor (survives re-renders and reloads)
+let newTask = null;             // {section}: the task being added, shown open at the top of its list (key NEW) until saved
+const NEW = 'new';
 const showMore = {};
-let chips = [], sort = 'manual', query = '', archive = { q: '', items: [] }, captureSection = 'queue', doneFilter = 'all';
+let chips = [], sort = 'manual', query = '', archive = { q: '', items: [] }, doneFilter = 'all';
 const registration = navigator.serviceWorker?.register('/todo/sw.js', { type: 'module' }).catch(() => null);
 if (location.protocol === 'https:') $('home-link').href = `https://${location.hostname}/`;
 const today = () => isoDate(new Date());
@@ -64,6 +66,8 @@ function openTask(key) {
 
 async function save(update) {
   local = await db((state) => update(state ?? empty()));
+  // A committed draft leaves local storage only once its operation is in IndexedDB, so a reload never loses it.
+  persistDrafts();
   render();
   scheduleSync(150);
 }
@@ -200,7 +204,9 @@ async function runSync(force = false) {
 addEventListener('online', () => scheduleSync(0));
 addEventListener('offline', renderStatus);
 // Leaving the app sends anything still waiting.
-document.addEventListener('visibilitychange', () => { if (document.hidden) { commitDraft(openKey); void runSync(true); } else scheduleSync(0); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (openKey !== NEW) commitDraft(openKey); void runSync(true); } else scheduleSync(0);
+});
 addEventListener('pagehide', () => { void runSync(true); });
 
 // While the app is visible, a long poll brings edits made elsewhere (VS Code on another laptop, agents) in about a
@@ -343,6 +349,7 @@ const ICONS = {
   move: '<path d="M4 10h11M11 6l4 4-4 4"/>',
   keep: '<path d="M6 3h8v14l-4-3-4 3z"/>',
   close: '<path d="m5 5 10 10M15 5 5 15"/>',
+  collapse: '<path d="m5 12.5 5-5 5 5"/>',
 };
 function iconButton(name, label, fn, cls = '') {
   const btn = element('button', undefined, 'tool ' + cls);
@@ -366,14 +373,14 @@ function taskRow(item, { ghost = false, draggable = false } = {}) {
   if (ghost && finished) row.classList.add('ghost');
   if (item.skip) row.classList.add('skipped');
   if (item.expired) row.classList.add('expired');
-  const open = openKey === key && !item.archive;
+  const open = (openKey === key || item.isNew) && !item.archive;
   if (open) row.classList.add('open');
   const box = element('button', undefined, 'box');
   box.type = 'button';
   box.setAttribute('role', 'checkbox');
   box.setAttribute('aria-checked', finished ? 'true' : item.state === '.' || item.state === '>' ? 'mixed' : 'false');
   box.ariaLabel = (finished ? 'Uncheck: ' : 'Complete: ') + displayText(item).slice(0, 80);
-  if (item.state === null || item.archive) box.disabled = true;
+  if (item.state === null || item.archive || item.isNew) box.disabled = true;
   box.onclick = (e) => { e.stopPropagation(); selectedKey = key; complete(item); };
   const main = element('div', undefined, 'main');
   if (open) main.append(...panel(item));
@@ -425,21 +432,88 @@ function toggleOpen(key, focusField) {
 
 function startEditing(key) {
   editingKey = key;
+  persistDrafts();
   render();
   const area = document.querySelector(`.task[data-key="${CSS.escape(key)}"] [data-field=text]`);
   if (area) { area.focus({ preventScroll: true }); const end = area.value.split('\n')[0].length; area.setSelectionRange(end, end); }
 }
 
 function stopEditing(key, save = true) {
-  if (save) commitDraft(key); else delete drafts[key];
+  if (key === NEW) return save ? submitNew() : cancelNew();
+  if (save) commitDraft(key); else { delete drafts[key]; persistDrafts(); }
   if (editingKey === key) editingKey = undefined;
+  persistDrafts();
   render();
+}
+
+// Unsaved text survives a reload: drafts, the open task and the task being added live in local storage until saved.
+const DRAFTS = 'todo-drafts';
+function persistDrafts() {
+  try {
+    if (!Object.keys(drafts).length && !newTask) localStorage.removeItem(DRAFTS);
+    else localStorage.setItem(DRAFTS, JSON.stringify({ drafts, newTask, open: openKey, editing: editingKey }));
+  } catch {}
+}
+
+function restoreDrafts() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(DRAFTS) || 'null'); } catch {}
+  if (!saved) return;
+  Object.assign(drafts, saved.drafts || {});
+  newTask = saved.newTask || null;
+  if (newTask) { drafts[NEW] ??= ''; openKey = editingKey = NEW; }
+  else if (saved.open && drafts[saved.open] != null) openKey = editingKey = saved.open;
+}
+
+// Adding opens an empty task at the top of Queue (or Inbox), with room to write details: Enter is a new line.
+function openNew(section, text = '') {
+  section ||= route().view === 'inbox' ? 'inbox' : 'queue';
+  if (openKey && openKey !== NEW) commitDraft(openKey);
+  newTask = { section };
+  if (text || drafts[NEW] == null) drafts[NEW] = text;
+  openKey = editingKey = selectedKey = NEW;
+  query = '';
+  $('search').value = '';
+  if (route().view !== section) history.pushState(null, '', `#/${section}`);
+  persistDrafts();
+  render();
+  const area = document.querySelector(`.task[data-key="${NEW}"] [data-field=text]`);
+  if (area) {
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(area.value.length, area.value.length);
+    area.closest('.task').scrollIntoView({ block: 'nearest', behavior: motion() ? 'smooth' : 'auto' });
+  }
+}
+
+function cancelNew() {
+  newTask = null;
+  delete drafts[NEW];
+  if (openKey === NEW) openKey = editingKey = undefined;
+  persistDrafts();
+  render();
+}
+
+// Saving the new task adds it and leaves it open, so its date, priority and @tags can be set next.
+function submitNew() {
+  const text = (drafts[NEW] ?? '').replace(/\s+$/, '').replace(/^\s*\n/, '');
+  const section = newTask?.section || 'queue';
+  if (!text.trim()) return cancelNew();
+  const id = newId();
+  const op = { id: opId(), type: 'add', time: new Date().toISOString(), new: { id, text: withCaptureDate(text, today()), section } };
+  newTask = null;
+  delete drafts[NEW];
+  openKey = selectedKey = id;
+  editingKey = undefined;
+  void save((state) => ({ ...state, outbox: [...state.outbox, op],
+    undo: [...state.undo, { op: op.id, task: id, label: 'Added', time: Date.now() }].slice(-20) }));
+  toast('Added', op.id);
+  requestAnimationFrame(() => focusTask(id));
 }
 
 // Clicking anywhere outside the open task saves any edit and collapses it.
 document.addEventListener('click', (e) => {
   // Clicks on tasks are theirs: another task's text opens that one instead, its circle completes it.
-  if (!openKey || !e.target.isConnected || e.target.closest('.task, dialog, #toast, #banners, datalist')) return;
+  if (!openKey || !e.target.isConnected || e.target.closest('.task, dialog, #toast, #banners, datalist, #add')) return;
   const key = openKey;
   commitDraft(key);
   openKey = editingKey = undefined;
@@ -469,11 +543,12 @@ function editable(item) {
 }
 
 function commitDraft(key) {
+  if (key === NEW) return submitNew();
   if (drafts[key] == null) return;
   const item = items.find((i) => keyOf(i) === key || i.id === key);
   const value = drafts[key].replace(/\s+$/, '');
   delete drafts[key];
-  if (!item || !value.trim() || value === editable(item)) return;
+  if (!item || !value.trim() || value === editable(item)) { persistDrafts(); return; }
   const { skip, pri, date } = splitPrefix(item.text);
   const [first, ...details] = value.split('\n');
   const line = setResult(first, resultOf(item.text));
@@ -605,17 +680,47 @@ function panel(item) {
     area.value = drafts[key] ?? editable(item);
     area.dataset.field = 'text';
     area.autocomplete = 'off';
-    area.ariaLabel = 'Task. First line is the task; lines below are details. Ctrl+Enter or clicking elsewhere saves; Esc cancels.';
-    area.rows = 1;
+    area.ariaLabel = 'Task. First line is the task; lines below are details. Enter adds a line; Save, Ctrl+Enter or clicking elsewhere saves; Esc cancels.';
+    area.placeholder = item.isNew ? 'What needs doing? Details on the lines below.' : '';
+    area.rows = item.isNew ? 3 : 1;
     area.spellcheck = true;
-    area.addEventListener('input', () => { drafts[key] = area.value; });
+    area.enterKeyHint = 'enter';
+    area.addEventListener('input', () => { drafts[key] = area.value; persistDrafts(); });
     // Leaving the box saves it. (A re-render replaces the box without a blur, so typing is never interrupted.)
-    area.addEventListener('blur', () => { if (!rendering && area.isConnected && document.activeElement !== area) stopEditing(key); });
+    // On a touch screen the blur comes from the tap's mousedown, just before its click: saving at once would re-render
+    // and swallow a tap on Delete, Save or Cancel. So it waits for the click, then saves only if that tap didn't.
+    area.addEventListener('blur', () => {
+      if (rendering) return;
+      setTimeout(() => {
+        if (area.isConnected && document.activeElement !== area && (editingKey === key || drafts[key] != null)) stopEditing(key);
+      }, 0);
+    });
     area.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); stopEditing(key); focusTask(key); }
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stopEditing(key, false); focusTask(key); }
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); stopEditing(key); if (key !== NEW) focusTask(key); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stopEditing(key, false); if (key !== NEW) focusTask(key); }
     });
     nodes.push(area);
+    const actions = element('div', undefined, 'edit-actions');
+    const saveBtn = element('button', item.isNew ? 'Add' : 'Save', 'primary');
+    saveBtn.type = 'button';
+    saveBtn.title = 'Ctrl+Enter';
+    saveBtn.onclick = (e) => { e.stopPropagation(); stopEditing(key); };
+    const cancelBtn = element('button', 'Cancel', 'quiet');
+    cancelBtn.type = 'button';
+    cancelBtn.title = 'Esc';
+    cancelBtn.onclick = (e) => { e.stopPropagation(); stopEditing(key, false); };
+    actions.append(saveBtn, cancelBtn);
+    // These buttons leave the focus in the box, so no blur-save runs before their own click.
+    actions.addEventListener('mousedown', (e) => e.preventDefault());
+    if (item.isNew) actions.append(segmented('Add to', [['queue', 'Queue'], ['inbox', 'Inbox']], item.section, (s) => {
+      newTask = { section: s };
+      persistDrafts();
+      history.pushState(null, '', `#/${s}`);
+      render();
+      document.querySelector(`.task[data-key="${NEW}"] [data-field=text]`)?.focus({ preventScroll: true });
+    }));
+    nodes.push(actions);
+    if (item.isNew) return nodes;
   } else {
     const view = element('div', undefined, 'text title');
     view.title = 'Click to edit';
@@ -661,6 +766,7 @@ function panel(item) {
   }
   nodes.push(grid);
   const tools = element('div', undefined, 'tools');
+  tools.append(iconButton('collapse', 'Close', () => closePanel(item), 'collapse'));
   if ((isOpen(item) || ghosts.has(keyOf(item))) && item.section !== 'suggested') tools.append(iconButton('top', 'Top', () => { commitDraft(key); toTop(item); }));
   if (isOpen(item) && item.section !== 'suggested') {
     if (item.section === 'inbox') tools.append(iconButton('move', 'To Queue', () => { commitDraft(key); act('move', item, { section: 'queue' }, 'Moved to Queue'); }, 'primary'));
@@ -670,7 +776,7 @@ function panel(item) {
   tools.append(element('span', undefined, 'spacer'));
   tools.append(iconButton('history', 'History', () => toggleHistory(item)));
   tools.append(iconButton('link', 'Copy link', () => copyLink(item)));
-  tools.append(iconButton('trash', 'Delete', () => { delete drafts[key]; act('delete', item, {}, 'Deleted'); openKey = undefined; }, 'danger'));
+  tools.append(iconButton('trash', 'Delete', () => { delete drafts[key]; act('delete', item, {}, 'Deleted'); openKey = editingKey = undefined; }, 'danger'));
   nodes.push(tools);
   if (historyKey === key) nodes.push(historyList(item));
   return nodes;
@@ -796,20 +902,35 @@ function enableSwipe(row, main, item) {
     if (!active) { if (Math.abs(y) > 12) start = null; return; }
     dx = x;
     main.style.translate = `${dx * 0.85}px 0`;
-    row.classList.toggle('swipe-right', dx > 80);
-    row.classList.toggle('swipe-left', dx < -80);
+    const to = dx > 80 ? stepTo(item, 1) : dx < -80 ? stepTo(item, -1) : undefined;
+    row.classList.toggle('swipe-right', dx > 80 && to !== undefined);
+    row.classList.toggle('swipe-left', dx < -80 && to !== undefined);
+    row.dataset.swipe = to === undefined ? '' : STATE_NAMES[to];
   });
   const end = () => {
     if (!start) return;
     start = null;
     main.style.translate = '';
     row.classList.remove('swiping', 'swipe-right', 'swipe-left');
-    if (!active) return;
-    if (dx > 80 && item.state !== null) complete(item);
-    else if (dx < -80 && isOpen(item)) toggleOpen(keyOf(item), 'date');
+    delete row.dataset.swipe;
+    if (!active || Math.abs(dx) <= 80) return;
+    const to = stepTo(item, dx > 0 ? 1 : -1);
+    if (to === undefined) return;
+    setState(item, to);
+    buzz();
   };
   main.addEventListener('pointerup', end);
   main.addEventListener('pointercancel', end);
+}
+
+// Swiping right moves a task one state forward (To do → Started → Partly done → Done), left one back. A skipped task
+// goes back to To do, or on to Done. Undefined: no further step (or the task has no state to change).
+const STEPS = [' ', '>', '.', 'x'];
+const STATE_NAMES = { ' ': 'To do', '>': 'Started', '.': 'Partly done', x: 'Done' };
+function stepTo(item, dir) {
+  if (item.state == null || item.section === 'suggested') return;
+  if (item.skip) return dir > 0 ? 'x' : ' ';
+  return STEPS[STEPS.indexOf(item.state) + dir];
 }
 
 function startDrag(e, row, item) {
@@ -891,53 +1012,20 @@ function moveRelative(item, { before, after }, section = item.section) {
   act('move', item, extra, 'Moved');
 }
 
-// ------------------------------------------------------------------ capture
+// ------------------------------------------------------------------ adding
 
-function openCapture(text = '', section) {
-  captureSection = section || (route().view === 'inbox' ? 'inbox' : 'queue');
-  for (const b of document.querySelectorAll('#capture [data-section]')) b.setAttribute('aria-checked', String(b.dataset.section === captureSection));
-  $('capture-text').value = text;
-  $('capture-added').replaceChildren();
-  if (!$('capture').open) $('capture').showModal();
-  $('capture-text').focus();
-  updateCaptureHint();
+$('add').onclick = () => openNew();
+
+// The task being added, open at the top of its list.
+function newRow(view) {
+  if (!newTask || newTask.section !== view) return null;
+  return taskRow({ isNew: true, id: NEW, fp: NEW, text: '', body: '', section: view, state: ' ' });
 }
 
-function updateCaptureHint() {
-  const parts = splitCapture($('capture-text').value);
-  $('capture-add').textContent = parts.length > 1 ? `Add ${parts.length}` : 'Add';
-}
-
-function submitCapture() {
-  const area = $('capture-text');
-  const parts = splitCapture(area.value);
-  if (!parts.length) return;
-  const t = today();
-  const ops = parts.map((text) => ({ id: opId(), type: 'add', time: new Date().toISOString(),
-    new: { id: newId(), text: withCaptureDate(text, t), section: captureSection } }));
-  // Newest at the top: add in reverse so the first pasted line ends up first.
-  void save((state) => ({ ...state, outbox: [...state.outbox, ...ops.reverse()],
-    undo: [...state.undo, ...ops.map((op) => ({ op: op.id, label: 'Added', time: Date.now() }))].slice(-20) }));
-  for (const text of parts) $('capture-added').prepend(element('li', text.split('\n')[0]));
-  area.value = '';
-  updateCaptureHint();
-  area.focus();  // keeps the keyboard up for the next one
-}
-
-$('add').onclick = () => openCapture();
-$('capture-form').onsubmit = (e) => { e.preventDefault(); submitCapture(); };
-$('capture-text').addEventListener('input', updateCaptureHint);
-$('capture-text').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submitCapture(); }
-});
-for (const b of document.querySelectorAll('#capture [data-section]')) {
-  b.onclick = () => { captureSection = b.dataset.section; for (const o of document.querySelectorAll('#capture [data-section]')) o.setAttribute('aria-checked', String(o === b)); $('capture-text').focus(); };
-}
 for (const d of document.querySelectorAll('dialog')) {
   d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
   for (const c of d.querySelectorAll('[data-close]')) c.onclick = () => d.close();
 }
-$('capture').addEventListener('close', () => { if (route().view !== 'search') render(); });
 
 // ------------------------------------------------------------------ views
 
@@ -1048,7 +1136,10 @@ function renderQueue(t) {
   const draggable = sort === 'manual' && !chips.length;
   frag.append(section('Queue', current.length, clearButton()));
   if (!current.length && !ghosts.size) frag.append(emptyNote('Queue is clear.', ' Add with + or N.'));
-  frag.append(listWithGhosts(current, 'queue', { draggable }));
+  const ul = listWithGhosts(current, 'queue', { draggable });
+  const added = newRow('queue');
+  if (added) ul.prepend(added);
+  frag.append(ul);
   const expired = items.filter((i) => i.section === 'queue' && isOpen(i) && i.expired).length;
   if (expired) {
     const p = element('p', undefined, 'empty');
@@ -1067,7 +1158,10 @@ function renderInbox(t) {
   const rows = filterSort(pool, { chips, sort, today: t });
   frag.append(section('Inbox', rows.length, clearButton()));
   if (!rows.length && !ghosts.size) frag.append(emptyNote('Nothing to sort.', ' Ideas and captures land here; they never expire.'));
-  frag.append(listWithGhosts(rows, 'inbox', { draggable: sort === 'manual' && !chips.length }));
+  const ul = listWithGhosts(rows, 'inbox', { draggable: sort === 'manual' && !chips.length });
+  const added = newRow('inbox');
+  if (added) ul.prepend(added);
+  frag.append(ul);
   return frag;
 }
 
@@ -1486,7 +1580,7 @@ document.addEventListener('keydown', (e) => {
   if (e.altKey) return;
   const map = {
     j: () => moveSelection(1), ArrowDown: () => moveSelection(1), k: () => moveSelection(-1), ArrowUp: () => moveSelection(-1),
-    n: () => openCapture(), a: () => openCapture(), '/': () => $('search').focus(), '?': () => $('help').showModal(),
+    n: () => openNew(), a: () => openNew(), '/': () => $('search').focus(), '?': () => $('help').showModal(),
     u: () => undo(), c: () => { ghosts.clear(); render(); },
     1: () => go('#/today'), 2: () => go('#/queue'), 3: () => go('#/inbox'), 4: () => go('#/agents'), 5: () => go('#/done'),
     Escape: () => { if (openKey) { const k = openKey; commitDraft(k); openKey = editingKey = undefined; render(); focusTask(k); } },
@@ -1581,19 +1675,24 @@ $('push-test').onclick = async () => {
 
 (async () => {
   local = (await db()) ?? empty();
+  restoreDrafts();
   // Android share target: text and URLs arrive as query parameters.
   const shared = new URLSearchParams(location.search);
   const sharedText = ['title', 'text', 'url'].map((k) => shared.get(k)).filter(Boolean);
   if (sharedText.length) {
     history.replaceState(null, '', location.pathname + '#/inbox');
-    openCapture([...new Set(sharedText)].join(' '), 'inbox');
   }
+  // A task still being added when the page closed reopens in its list.
+  if (newTask && route().view !== newTask.section) history.replaceState(null, '', `${location.pathname}#/${newTask.section}`);
   const r = route();
   if (r.view === 'done' && r.params.get('f')) doneFilter = r.params.get('f');
   render();
   if (r.view === 't' && local.state) openTask(r.arg);
+  if (sharedText.length) openNew('inbox', [...new Set(sharedText)].join(' '));
   // The "Add a task" app shortcut.
-  if (r.params.get('add')) { history.replaceState(null, '', location.pathname + '#/' + r.view); openCapture(); }
+  else if (r.params.get('add')) { history.replaceState(null, '', location.pathname + '#/' + r.view); openNew(); }
+  // An edit left unsaved by a reload: show it.
+  else if (openKey) requestAnimationFrame(() => document.querySelector(`#content .task[data-key="${CSS.escape(openKey)}"]`)?.scrollIntoView({ block: 'center' }));
   await runSync();
   if (r.view === 't') openTask(r.arg);
 })();

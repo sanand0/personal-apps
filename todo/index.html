@@ -36,30 +36,13 @@
   <main id="content" tabindex="-1"><p class="empty">Opening your tasks…</p></main>
   <button type="button" id="add" aria-label="Add a task (N)" title="Add a task (N)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
 
-  <dialog id="capture" aria-labelledby="capture-title">
-    <form method="dialog" id="capture-form">
-      <header><h2 id="capture-title">Add</h2>
-        <div class="seg" role="radiogroup" aria-label="Add to">
-          <button type="button" role="radio" data-section="queue" aria-checked="true">Queue</button>
-          <button type="button" role="radio" data-section="inbox" aria-checked="false">Inbox</button>
-        </div>
-        <button type="button" class="quiet close" data-close aria-label="Close">✕</button></header>
-      <textarea id="capture-text" rows="2" placeholder="What needs doing?" enterkeyhint="enter" autocomplete="off" spellcheck="true"></textarea>
-      <div class="capture-foot">
-        <small id="capture-hint">Enter adds · Shift+Enter new line · paste a list to add several</small>
-        <button type="submit" id="capture-add">Add</button>
-      </div>
-      <ul id="capture-added" aria-label="Just added"></ul>
-    </form>
-  </dialog>
-
   <dialog id="help" aria-labelledby="help-title">
     <header><h2 id="help-title">Keyboard</h2><button type="button" class="quiet close" data-close aria-label="Close">✕</button></header>
     <dl>
-      <dt><kbd>N</kbd></dt><dd>Add a task (stays open for the next one)</dd>
+      <dt><kbd>N</kbd></dt><dd>Add a task: it opens at the top of the list (<kbd>Enter</kbd> adds a line, <kbd>Ctrl</kbd>+<kbd>Enter</kbd> or Add saves)</dd>
       <dt><kbd>J</kbd> <kbd>K</kbd> or <kbd>↓</kbd> <kbd>↑</kbd></dt><dd>Next / previous task</dd>
       <dt><kbd>X</kbd> or <kbd>Space</kbd></dt><dd>Complete / uncheck</dd>
-      <dt><kbd>Enter</kbd> or <kbd>E</kbd></dt><dd>Open the task to edit it in place (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> saves and closes, <kbd>Esc</kbd> discards)</dd>
+      <dt><kbd>Enter</kbd> or <kbd>E</kbd></dt><dd>Open the task; <kbd>E</kbd> edits its text (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> or Save saves, <kbd>Esc</kbd> discards, <kbd>Esc</kbd> again closes)</dd>
       <dt><kbd>&gt;</kbd> <kbd>.</kbd></dt><dd>Started / partly done</dd>
       <dt><kbd>S</kbd></dt><dd>Skip (add a reason in the open task)</dd>
       <dt><kbd>D</kbd></dt><dd>Set a date</dd>

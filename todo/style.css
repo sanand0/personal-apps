@@ -145,11 +145,15 @@ h2.section a, h2.section button { margin-left: auto; text-transform: none; lette
 .handle svg { width: 16px; height: 16px; fill: currentColor; }
 .task.dragging { z-index: 5; box-shadow: 0 .4rem 1.2rem #0003; border-radius: .6rem; background: var(--surface); cursor: grabbing; opacity: .97; }
 .task.drop-before { box-shadow: inset 0 3px 0 var(--accent); }
-.task.swiping { transition: none; }
+.task.swiping { transition: none; overflow-x: clip; }
 .task.swipe-right { background: color-mix(in oklab, var(--ok) 14%, var(--bg)); }
 .task.swipe-left { background: color-mix(in oklab, var(--accent) 12%, var(--bg)); }
+/* While swiping, the state the task will move to shows on the side it was pulled from. */
+.task.swiping[data-swipe]:not([data-swipe=''])::before { content: attr(data-swipe); position: absolute; top: 50%; translate: 0 -50%;
+  font: 700 .78rem var(--sans); letter-spacing: .04em; text-transform: uppercase; color: var(--ink); pointer-events: none; }
+.task.swipe-right::before { left: .8rem; color: var(--ok) !important; }
+.task.swipe-left::before { right: .8rem; color: var(--accent) !important; }
 
-#capture textarea { width: 100%; font: 1rem/1.4 var(--serif); padding: .55rem .65rem; border: 1px solid var(--line); border-radius: .55rem; background: var(--bg); field-sizing: content; min-height: 3rem; max-height: 50vh; resize: vertical; }
 .history { margin: .5rem 0 0; padding: .4rem .6rem; border-left: 2px solid var(--rule); font-size: .78rem; color: var(--muted); list-style: none; }
 .history li { margin: .15rem 0; }
 .history b { color: var(--ink); font-weight: 600; }
@@ -179,7 +183,7 @@ h2.section a, h2.section button { margin-left: auto; text-transform: none; lette
 .checklist li[data-state=x] span { color: var(--muted); text-decoration: line-through; }
 .checklist li.note span { color: var(--muted); font-size: .85rem; padding-left: .7rem; }
 
-/* Add button and capture sheet */
+/* Add button */
 #add { position: fixed; z-index: 4; right: max(1rem, calc(50vw - 26rem + 1rem)); bottom: calc(var(--tab-h) + 1.1rem + env(safe-area-inset-bottom));
   width: 56px; height: 56px; border-radius: 1.1rem; border: 0; background: var(--accent); color: var(--bg); display: grid; place-items: center; box-shadow: 0 .3rem 1rem #0004; }
 #add svg { width: 26px; height: 26px; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; fill: none; }
@@ -190,23 +194,6 @@ dialog header { display: flex; align-items: center; gap: .5rem; padding: .55rem 
 dialog h2 { font: 700 .8rem var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 auto 0 0; }
 dialog h3 { font: 700 .95rem var(--serif); margin: 1rem 0 .3rem; }
 dialog .close { font-size: 1rem; }
-@media (max-width: 47.99rem) {
-  #capture { margin: auto 0 0; width: 100vw; max-width: 100vw; border-radius: 1rem 1rem 0 0; border-bottom: 0; padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
-}
-@media (prefers-reduced-motion: no-preference) {
-  #capture[open] { animation: rise .18s ease-out; }
-}
-@keyframes rise { from { translate: 0 1.5rem; opacity: .4; } }
-.seg { display: flex; }
-.seg button { min-height: 34px; font-size: .82rem; padding: .1rem .7rem; border-radius: 0; }
-.seg button:first-child { border-radius: 2rem 0 0 2rem; }
-.seg button:last-child { border-radius: 0 2rem 2rem 0; margin-left: -1px; }
-.seg button[aria-checked=true] { background: var(--selected); border-color: var(--accent); color: var(--ink); font-weight: 600; position: relative; }
-.capture-foot { display: flex; align-items: center; gap: .5rem; margin-top: .45rem; }
-.capture-foot small { color: var(--muted); font-size: .74rem; margin-right: auto; }
-#capture-add { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 700; min-width: 5rem; }
-#capture-added { list-style: none; margin: .4rem 0 0; padding: 0; font-size: .82rem; color: var(--muted); max-height: 8rem; overflow: auto; }
-#capture-added li::before { content: '✓ '; color: var(--ok); }
 #settings section { border-top: 1px solid var(--rule); padding-top: .2rem; }
 #settings label { display: flex; align-items: center; gap: .5rem; min-height: 40px; font-size: .9rem; }
 #settings .row { display: flex; gap: .4rem; flex-wrap: wrap; margin-bottom: .4rem; }
@@ -242,6 +229,12 @@ details.banner:not([open]) summary { white-space: nowrap; overflow: hidden; text
 .task.open .main { min-width: 0; }
 .task .close-panel { min-height: 32px; min-width: 32px; padding: 0; border: 0; background: none; color: var(--muted); }
 .task .close-panel span { display: none; }
+/* The ✕ stays in reach while a long open task scrolls. */
+.task.open > .close-panel { position: sticky; top: .5rem; z-index: 1; background: var(--surface); border-radius: 50%; }
+.edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .45rem; }
+.edit-actions button { min-height: 34px; padding: .1rem .9rem; font-size: .85rem; }
+.edit-actions .primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 700; }
+.edit-actions .seg { margin-left: auto; }
 textarea.edit { display: block; width: 100%; font: 1rem/1.45 var(--serif); padding: .35rem .5rem; margin: -.2rem 0 0 -.1rem; border: 1px solid var(--line);
   border-radius: .5rem; background: var(--bg); field-sizing: content; min-height: 2.2rem; max-height: 50vh; resize: vertical; }
 .fields { display: grid; grid-template-columns: auto 1fr; gap: .45rem .7rem; align-items: center; margin-top: .6rem; }
@@ -270,6 +263,7 @@ label.check input { margin: 0; width: 1.05rem; height: 1.05rem; accent-color: va
 .mentions input[type=text] { width: 9rem; }
 .tools { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin-top: .65rem; padding-top: .5rem; border-top: 1px solid var(--rule); }
 .tools .spacer { flex: 1; }
+@media (max-width: 47.99rem) { .task.open .tools { padding-right: 3.6rem; } }
 .tool { display: inline-flex; align-items: center; gap: .3rem; min-height: 32px; padding: .1rem .55rem; font-size: .78rem; border-radius: .5rem; color: var(--muted); background: none; border-color: transparent; }
 .tool:hover { background: var(--sunk); color: var(--ink); border-color: transparent; }
 .tool svg { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }

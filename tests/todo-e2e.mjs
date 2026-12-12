@@ -58,7 +58,7 @@ async function device(kind) {
   };
   if (kind === 'phone') {
     await call('Emulation.setDeviceMetricsOverride', { width: 393, height: 852, deviceScaleFactor: 2, mobile: true });
-    await call('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   } else {
     await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   }
@@ -77,8 +77,27 @@ async function device(kind) {
     await call('Input.dispatchKeyEvent', { type: 'keyDown', key, text, ...extra });
     await call('Input.dispatchKeyEvent', { type: 'keyUp', key, ...extra });
   };
+  // Real touches, so the browser makes the pointer, mouse, focus and click events a phone would.
+  const centre = async (selector) => {
+    await evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: 'center' })`);
+    return evaluate(`(() => { const b = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+  };
+  const tap = async (selector) => {
+    const { x, y } = await centre(selector);
+    await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await delay(50);
+    await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await delay(250);
+  };
+  const swipe = async (selector, dx) => {
+    const { x, y } = await centre(selector);
+    await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    for (let i = 1; i <= 10; i++) { await call('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * i / 10, y }] }); await delay(16); }
+    await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await delay(250);
+  };
   return {
-    evaluate, wait, call, go, key,
+    evaluate, wait, call, go, key, tap, swipe,
     offline: (offline) => call('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }),
     reload: async () => { await call('Page.reload', {}); await wait("document.querySelectorAll('.task').length > 0", 'reload'); await evaluate("document.querySelectorAll('dialog[open]').forEach((d) => d.close())"); },
     shot: async (name) => {
@@ -173,20 +192,104 @@ try {
     await laptop.synced();
   });
 
-  await step('capture: Enter adds and keeps focus; pasted list adds several with details', async () => {
+  await step('add opens a new task at the top of the list: Enter is a new line, Ctrl+Enter or Add saves, the task stays open', async () => {
+    const newBox = `document.querySelector('#content ul.tasks > .task:first-child[data-key=new] textarea.edit')`;
+    const add = async (text, how) => {
+      await laptop.evaluate(`document.getElementById('add').click()`);
+      await laptop.wait(`document.activeElement === ${newBox}`, 'new task opens focused at the top');
+      await laptop.call('Input.insertText', { text });
+      if (how === 'ctrl') await laptop.key('Enter', { modifiers: 2 });
+      else await laptop.evaluate(`document.querySelector('.task[data-key=new] .edit-actions .primary').click()`);
+      await laptop.wait(`!document.querySelector('.task[data-key=new]') && document.querySelector('.task.open .seg[aria-label=Date]')`, 'added and left open with its options');
+    };
+    const before = read();
     await laptop.evaluate(`document.getElementById('add').click()`);
-    await laptop.wait(`document.getElementById('capture').open && document.activeElement.id === 'capture-text'`, 'capture opens focused');
-    await laptop.call('Input.insertText', { text: 'E2E first quick task' });
-    await laptop.key('Enter');
-    await laptop.wait(`document.activeElement.id === 'capture-text' && document.getElementById('capture-text').value === ''`, 'keeps focus');
-    await laptop.evaluate(`(() => { const t = document.getElementById('capture-text'); t.value = '- E2E pasted one\\n  - detail A\\n- E2E pasted two'; t.dispatchEvent(new Event('input')); })()`);
-    assert.equal(await laptop.evaluate(`document.getElementById('capture-add').textContent`), 'Add 2');
-    await laptop.shot('laptop-capture');
-    await laptop.key('Enter');
-    await laptop.evaluate(`document.getElementById('capture').close()`);
-    await fileUntil((t) => /- \[ \] \d\d \w{3} \d{4}\. E2E pasted one <!-- id:[a-z0-9]+ -->\n {4}- detail A\n/.test(t) && t.includes('E2E first quick task'), 'pasted tasks in file');
+    await laptop.wait(`document.activeElement === ${newBox}`, 'new task opens focused');
+    await laptop.call('Input.insertText', { text: 'E2E line one' });
+    await laptop.key('Enter', { text: '\r' });
+    assert.equal(await laptop.evaluate(`${newBox}.value`), 'E2E line one\n', 'Enter did not add a line');
+    await laptop.shot('laptop-new-task');
+    await laptop.key('Escape');
+    await laptop.wait(`!document.querySelector('.task[data-key=new]')`, 'Esc discards the new task');
+    await delay(500);
+    assert.equal(read(), before, 'Esc added something');
+    await add('E2E first quick task', 'ctrl');
+    await add('E2E pasted two', 'button');
+    await add('E2E pasted one\n- detail A', 'ctrl');
+    await laptop.evaluate(`document.querySelector('.task.open .tool.collapse').click()`);
+    await laptop.wait(`!document.querySelector('.task.open')`, 'Close collapses');
+    await fileUntil((t) => /- \[ \] \d\d \w{3} \d{4}\. E2E pasted one <!-- id:[a-z0-9]+ -->\n {4}- detail A\n/.test(t) && t.includes('E2E first quick task'), 'added tasks in file');
     const text = read();
     assert(text.indexOf('E2E pasted one') < text.indexOf('E2E pasted two') && text.indexOf('E2E pasted two') < text.indexOf('E2E first quick task'), 'order');
+  });
+
+  await step('phone: Delete works while editing; swipes step through states; Save and Close buttons', async () => {
+    await phone.reload();
+    await phone.synced();
+    // Add with taps: the keyboard's Enter is a new line; Add saves.
+    await phone.tap('#add');
+    await phone.wait(`document.activeElement?.matches('.task[data-key=new] textarea.edit')`, 'new task focused');
+    await phone.call('Input.insertText', { text: 'E2E phone add' });
+    await phone.key('Enter', { text: '\r' });
+    await phone.call('Input.insertText', { text: '- a detail' });
+    await phone.tap('.task[data-key=new] .edit-actions .primary');
+    await fileUntil((t) => /E2E phone add <!-- id:[a-z0-9]+ -->\n {4}- a detail\n/.test(t), 'phone add with a detail');
+    const key = await phone.evaluate(`document.querySelector('.task.open').dataset.key`);
+    const row = `.task[data-key="${key}"]`;
+    const box = (b) => (t) => t.split('\n').some((l) => l.includes(`- [${b}] `) && l.includes('E2E phone add'));
+    // Save: edit the title, tap Save.
+    await phone.tap(`${row} .title`);
+    await phone.wait(`document.activeElement?.matches('${row} textarea.edit')`, 'editing');
+    await phone.call('Input.insertText', { text: ' now' });
+    await phone.shot('phone-editing');
+    await phone.tap(`${row} .edit-actions .primary`);
+    await phone.wait(`!document.querySelector('${row} textarea.edit') && document.querySelector('${row}.open')`, 'Save leaves the task open');
+    await fileUntil((t) => /E2E phone add now <!-- id:/.test(t), 'Save did not reach the file');
+    // Close (bottom of the panel) collapses it.
+    await phone.tap(`${row} .tool.collapse`);
+    await phone.wait(`!document.querySelector('.task.open')`, 'Close collapses');
+    // Swipe right: To do → Started → Partly done; left: back to Started, then To do.
+    await phone.swipe(`${row} .main`, 160);
+    await fileUntil(box('>'), 'swipe right → Started');
+    await phone.swipe(`${row} .main`, 160);
+    await fileUntil(box('.'), 'swipe right → Partly done');
+    await phone.swipe(`${row} .main`, -160);
+    await fileUntil(box('>'), 'swipe left → Started');
+    await phone.swipe(`${row} .main`, -160);
+    await fileUntil(box(' '), 'swipe left → To do');
+    assert.equal(await phone.evaluate(`!!document.querySelector('.task.open')`), false, 'a swipe opened the task');
+    // Delete while the text box has the focus: the tap must not be swallowed by the save on blur.
+    await phone.tap(`${row} .main .text`);
+    await phone.tap(`${row} .title`);
+    await phone.wait(`document.activeElement?.matches('${row} textarea.edit')`, 'editing again');
+    await phone.call('Input.insertText', { text: ' x' });
+    await phone.tap(`${row} .tool.danger`);
+    await phone.wait(`!document.querySelector('${row}')`, 'deleted row still listed');
+    await fileUntil((t) => !t.includes('E2E phone add'), 'delete did not reach the file');
+  });
+
+  await step('phone: unsaved text survives a reload, for an edit and for a new task', async () => {
+    const first = `#content ul.tasks > .task:not(.ghost)`;
+    const text = await phone.evaluate(`document.querySelector('${first} .text').textContent`);
+    await phone.tap(`${first} .main .text`);
+    await phone.tap(`.task.open .title`);
+    await phone.wait(`document.activeElement?.matches('.task.open textarea.edit')`, 'editing');
+    await phone.call('Input.insertText', { text: ' unsaved words' });
+    await phone.reload();
+    // Either it reopens with the draft, or leaving the page already saved it: never lost.
+    await phone.wait(`document.querySelector('.task.open textarea.edit')?.value.includes('unsaved words') || [...document.querySelectorAll('.task .text, .task .title')].some((t) => t.textContent.includes('unsaved words'))`, 'edit lost on reload');
+    if (await phone.evaluate(`!!document.querySelector('.task.open textarea.edit')`)) await phone.tap('.task.open .edit-actions .primary');
+    await fileUntil((t) => t.includes(text.slice(0, 20)) && t.includes('unsaved words'), 'edit not saved after reload');
+    await phone.tap('#add');
+    await phone.wait(`document.activeElement?.matches('.task[data-key=new] textarea.edit')`, 'new task focused');
+    await phone.call('Input.insertText', { text: 'E2E half typed' });
+    await phone.reload();
+    await phone.wait(`document.querySelector('.task[data-key=new] textarea.edit')?.value === 'E2E half typed'`, 'new task lost on reload');
+    await phone.tap('.task[data-key=new] .edit-actions .quiet');
+    await phone.wait(`!document.querySelector('.task[data-key=new]')`, 'Cancel discards');
+    await phone.reload();
+    assert.equal(await phone.evaluate(`!!document.querySelector('.task[data-key=new], textarea.edit')`), false, 'a discarded draft came back');
+    assert(!read().includes('E2E half typed'), 'a half-typed new task was added');
   });
 
   await step('offline: complete, add and reorder survive closing and reopening offline, then sync', async () => {
@@ -196,8 +299,7 @@ try {
     await phone.evaluate(`${firstTask}.querySelector('.box').click()`);
     await phone.evaluate(`document.getElementById('add').click()`);
     await phone.call('Input.insertText', { text: 'E2E offline capture' });
-    await phone.key('Enter');
-    await phone.evaluate(`document.getElementById('capture').close()`);
+    await phone.key('Enter', { modifiers: 2 });
     await phone.wait(`document.getElementById('sync-status').className.includes('offline')`, 'offline indicator');
     await phone.shot('phone-offline');
     // Close and reopen while offline.

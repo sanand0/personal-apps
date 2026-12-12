@@ -1,5 +1,27 @@
 # Prompts
 
+## Improve UI, 12 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort high
+-->
+
+In todo/ - on mobile:
+
+- Deletion doesn't delete the item from the list. On laptop, it was working fine. Something wrong with my instance or the code?
+- Swiping left can progress the state from To do to Started to ... and swiping left can regress it.
+- When I'm adding an item and press enter, it immediately adds the item instead of a new line.
+  Maybe we should instead make the add button create a new empty to-do, scroll to it, and open the edit option for that, because that would give me more screen real estate, more options, and the kind of enter vs shift-enter behaviour I'm looking for.
+  I don't need the option to add multiple items, one per line.
+- Currently, if I refresh the page, the edits I have not yet saved vanish. That should not happen.
+- When editing the title of a task, I need a way of clicking on a save button that will save it. Right now, hunting for a place outside to click is hard.
+- There should be a way of collapsing an expanded to-do item.
+
+Test, implement, deploy, test, commit (including prompts.md).
+
+<!-- claude --resume e463599d-5cd6-4aee-899b-cd9241ec9e54 -->
+
 ## Rewrite history, 11 Dec 2026
 
 <!--
