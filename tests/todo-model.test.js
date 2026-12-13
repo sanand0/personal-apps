@@ -18,6 +18,8 @@ test('meta parsing matches the server for common forms', () => {
 test('capture adds today unless a date or priority leads', () => {
   assert.equal(withCaptureDate('Buy milk', '2026-12-11'), '11 Dec 2026. Buy milk');
   assert.equal(withCaptureDate('By 12 Dec 2026. Pay', '2026-12-11'), 'By 12 Dec 2026. Pay');
+  assert.equal(withCaptureDate('P1: Pay\n- detail', '2026-12-11'), 'P1: 11 Dec 2026. Pay\n- detail');
+  assert.equal(withCaptureDate('P2: On 14 Dec 2026 09:30. Call', '2026-12-11'), 'P2: On 14 Dec 2026 09:30. Call');
   assert.deepEqual(splitCapture('- a\n  - a1\n- b'), ['a\n  - a1', 'b']);
   assert.deepEqual(splitCapture('one line'), ['one line']);
 });

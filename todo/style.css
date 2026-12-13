@@ -227,10 +227,12 @@ details.banner:not([open]) summary { white-space: nowrap; overflow: hidden; text
 
 /* Open task: everything editable in place */
 .task.open .main { min-width: 0; }
-.task .close-panel { min-height: 32px; min-width: 32px; padding: 0; border: 0; background: none; color: var(--muted); }
+/* Collapse: beside the title, and still in reach while a long open task scrolls. */
+.task.open > .close-panel { position: sticky; top: .5rem; z-index: 1; width: 36px; height: 36px; min-height: 0; padding: 0; justify-content: center;
+  border: 1px solid var(--line); border-radius: 50%; background: var(--surface); color: var(--ink); }
+.task.open > .close-panel:hover { border-color: var(--accent); background: var(--sunk); }
+.task.open > .close-panel svg { width: 20px; height: 20px; stroke-width: 2; }
 .task .close-panel span { display: none; }
-/* The ✕ stays in reach while a long open task scrolls. */
-.task.open > .close-panel { position: sticky; top: .5rem; z-index: 1; background: var(--surface); border-radius: 50%; }
 .edit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .45rem; }
 .edit-actions button { min-height: 34px; padding: .1rem .9rem; font-size: .85rem; }
 .edit-actions .primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 700; }

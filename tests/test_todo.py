@@ -574,6 +574,26 @@ class Agents(Base):
         self.assertEqual(self.store.stats()['accepted'], 1)
 
 
+class Usage(Base):
+    def test_usage_events_stay_beside_the_journal_once_each(self):
+        import todo_api
+        with mock.patch('todo_api.now', lambda: TODAY):
+            svc = todo_api.TodoService({'todo': {'file': str(self.file), 'data': str(self.dir / 'data'), 'writes': True,
+                                                 'private': str(self.dir / 'private')}})
+            events = [{'s': 'a', 'n': 0, 'e': 'open', 'task': 'k3m9qa'}, {'s': 'a', 'n': 1, 'e': 'close', 'ms': 900}, 'junk', {'n': 2}]
+            self.assertEqual(svc.record_usage(events, 'phone'), 2)
+            self.assertEqual(svc.record_usage(events, 'phone'), 0)  # a beacon repeating a fetch
+            with self.assertRaises(ValueError):
+                svc.record_usage([{}] * 501, 'phone')
+            self.run_op('state', 'Update AI Builders', to='x')
+            out = svc.usage(7)
+        self.assertEqual([(e['e'], e['device']) for e in out['events']], [('open', 'phone'), ('close', 'phone')])
+        self.assertEqual(list((self.dir / 'data').glob('usage-*.jsonl'))[0].parent, self.dir / 'data')
+        op = next(r for r in out['journal'] if r.get('kind') == 'op')
+        self.assertEqual((op['type'], op['status']), ('state', 'applied'))
+        self.assertNotIn('Update AI Builders', str(out))  # no task text leaves through the usage route
+
+
 class Notifications(Base):
     def test_reminders_and_habits_deduplicate(self):
         at = dt.datetime(2026, 12, 21, 9, 0, tzinfo=TODAY.tzinfo)

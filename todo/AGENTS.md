@@ -57,9 +57,10 @@ todo.py --agent Codex suggest "11 Dec 2026. Reply to Y" --evidence "mail thread 
 todo.py --agent Codex add "An idea" --inbox  # agents add to Suggested (default) or Inbox, never straight to Queue
 todo.py --agent Codex note k3m9qa "Found the cause in foo.py:120"
 todo.py --agent Codex card k3m9qa --question "Which fix?" --a "Patch" --b "Rewrite"   # a Swipe card tied to the task
+todo.py --agent Claude usage --days 14       # UI usage events and journal rows without task Markdown
 ```
 
-The HTTP routes are under `/todo/api/agent/` (`ready`, `state`, `history`, `search`, `stats`, `claim`, `report`, `suggest`, `ops`, `card`, `handoff`). They need an `X-Todo-Agent` header and accept no browser `Origin`.
+The HTTP routes are under `/todo/api/agent/` (`ready`, `state`, `history`, `search`, `stats`, `usage`, `claim`, `report`, `suggest`, `ops`, `card`, `handoff`). They need an `X-Todo-Agent` header and accept no browser `Origin`.
 
 Report statuses: `running`, `partial`, `review`, `blocked`, `failed`, `done`, `handoff`. A run appends `- #RESULT @Agent DATE: summary link` under the task and stores the full result in `results/<run>.md`, linked through the launcher viewer.
 
@@ -93,6 +94,10 @@ Both limits were tested by asking each agent to break them; the shell command, t
 - **Freshness**: open apps long-poll `/todo/api/wait`; an external edit shows within about a second of Dropbox delivering it.
 - **Limits**: detection is by content. An external edit that changes a task *and* is then saved over again before the server reads it is seen only as its final state. Edits to tasks the app never acted on are not watched. Deleting a line in an editor is a real deletion; the journal and snapshots still hold it.
 - **Manual recovery**: every acknowledged version of every task is in the journal (`before`/`after` markdown). `snapshots/<rev>.md.gz` holds whole-file versions. Each deploy copies @todo.md into its backup folder on Plutonium.
+
+## Usage log
+
+`todo/usage.js` records how the app is used: views, opening and collapsing tasks (with how far the page scrolled meanwhile), every change with its input (`touch:panel`, `touch:row`, `mouse:…`, `key`, `swipe`, `drag`), reversals and undos, adding (time taken, fields set, cancelled), searches and their hits, filters, repeated taps on one target, errors and slow renders. Events queue in local storage and go in batches (a beacon on leaving) to `POST /todo/api/usage`. Plutonium appends them to `usage-YYYY-MM.jsonl` beside the journal, once per session and number. They carry task IDs and never task text. `todo/usage-review.md` lists the events and holds the weekly review prompt, which submits its top findings as suggestions with source `usage-review`.
 
 ## Google Tasks import
 

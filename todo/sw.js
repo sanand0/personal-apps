@@ -2,7 +2,7 @@ import { sync } from './sync.js';
 
 const CACHE = 'todo-shell-__VERSION__';
 const SHELL = [
-  '/todo/', '/todo/style.css', '/todo/app.js', '/todo/sync.js', '/todo/model.js', '/todo/manifest.webmanifest', '/todo/icon.svg',
+  '/todo/', '/todo/style.css', '/todo/app.js', '/todo/sync.js', '/todo/model.js', '/todo/usage.js', '/todo/manifest.webmanifest', '/todo/icon.svg',
   '/swipe/markdown.js', '/shared/idb.js', '/shared/theme.css', '/shared/theme.js', '/shared/device.js', '/shared/vendor/marked.esm.js',
   '/shared/fonts/literata-latin-wght-normal.woff2', '/shared/fonts/literata-latin-ext-wght-normal.woff2',
   '/shared/fonts/literata-latin-wght-italic.woff2', '/shared/fonts/ibm-plex-sans-latin-wght-normal.woff2',

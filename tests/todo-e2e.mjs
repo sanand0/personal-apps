@@ -192,7 +192,7 @@ try {
     await laptop.synced();
   });
 
-  await step('add opens a new task at the top of the list: Enter is a new line, Ctrl+Enter or Add saves, the task stays open', async () => {
+  await step('add opens a new task at the top of the list: Enter is a new line, Ctrl+Enter or Add saves and collapses it', async () => {
     const newBox = `document.querySelector('#content ul.tasks > .task:first-child[data-key=new] textarea.edit')`;
     const add = async (text, how) => {
       await laptop.evaluate(`document.getElementById('add').click()`);
@@ -200,7 +200,7 @@ try {
       await laptop.call('Input.insertText', { text });
       if (how === 'ctrl') await laptop.key('Enter', { modifiers: 2 });
       else await laptop.evaluate(`document.querySelector('.task[data-key=new] .edit-actions .primary').click()`);
-      await laptop.wait(`!document.querySelector('.task[data-key=new]') && document.querySelector('.task.open .seg[aria-label=Date]')`, 'added and left open with its options');
+      await laptop.wait(`!document.querySelector('.task[data-key=new]') && !document.querySelector('.task.open')`, 'added and collapsed');
     };
     const before = read();
     await laptop.evaluate(`document.getElementById('add').click()`);
@@ -216,11 +216,24 @@ try {
     await add('E2E first quick task', 'ctrl');
     await add('E2E pasted two', 'button');
     await add('E2E pasted one\n- detail A', 'ctrl');
-    await laptop.evaluate(`document.querySelector('.task.open .tool.collapse').click()`);
-    await laptop.wait(`!document.querySelector('.task.open')`, 'Close collapses');
     await fileUntil((t) => /- \[ \] \d\d \w{3} \d{4}\. E2E pasted one <!-- id:[a-z0-9]+ -->\n {4}- detail A\n/.test(t) && t.includes('E2E first quick task'), 'added tasks in file');
     const text = read();
     assert(text.indexOf('E2E pasted one') < text.indexOf('E2E pasted two') && text.indexOf('E2E pasted two') < text.indexOf('E2E first quick task'), 'order');
+  });
+
+  await step('a new task takes its state, date, priority and @tag before it is added, in one line', async () => {
+    const pick = (label) => `[...document.querySelectorAll('.task[data-key=new] button')].find((b) => b.textContent === '${label}').click()`;
+    await laptop.evaluate(`document.getElementById('add').click()`);
+    await laptop.call('Input.insertText', { text: 'E2E with options' });
+    for (const label of ['P1', 'Due', 'Started']) await laptop.evaluate(pick(label));
+    await laptop.evaluate(`document.querySelector('.task[data-key=new] [data-field=mention]').focus()`);
+    await laptop.call('Input.insertText', { text: 'Codex' });
+    await laptop.key('Enter', { text: '\r' });
+    assert.equal(await laptop.evaluate(`document.querySelector('.task[data-key=new] textarea.edit').value`), '@Codex E2E with options');
+    assert.equal(read().includes('E2E with options'), false, 'setting a field added the task early');
+    await laptop.shot('laptop-new-task-options');
+    await laptop.evaluate(pick('Add'));
+    await fileUntil((t) => /- \[>\] P1: By \d\d \w{3} \d{4}\. @Codex E2E with options <!-- id:/.test(t), 'new task with its options in the file');
   });
 
   await step('phone: Delete works while editing; swipes step through states; Save and Close buttons', async () => {
@@ -234,8 +247,10 @@ try {
     await phone.call('Input.insertText', { text: '- a detail' });
     await phone.tap('.task[data-key=new] .edit-actions .primary');
     await fileUntil((t) => /E2E phone add <!-- id:[a-z0-9]+ -->\n {4}- a detail\n/.test(t), 'phone add with a detail');
-    const key = await phone.evaluate(`document.querySelector('.task.open').dataset.key`);
+    const key = await phone.evaluate(`[...document.querySelectorAll('#content .task')].find((r) => r.textContent.includes('E2E phone add')).dataset.key`);
     const row = `.task[data-key="${key}"]`;
+    await phone.tap(`${row} .text`);
+    await phone.wait(`document.querySelector('${row}.open')`, 'tap opens the added task');
     const box = (b) => (t) => t.split('\n').some((l) => l.includes(`- [${b}] `) && l.includes('E2E phone add'));
     // Save: edit the title, tap Save.
     await phone.tap(`${row} .title`);
@@ -245,8 +260,8 @@ try {
     await phone.tap(`${row} .edit-actions .primary`);
     await phone.wait(`!document.querySelector('${row} textarea.edit') && document.querySelector('${row}.open')`, 'Save leaves the task open');
     await fileUntil((t) => /E2E phone add now <!-- id:/.test(t), 'Save did not reach the file');
-    // Close (bottom of the panel) collapses it.
-    await phone.tap(`${row} .tool.collapse`);
+    // Collapse (beside the title) collapses it.
+    await phone.tap(`${row} .close-panel`);
     await phone.wait(`!document.querySelector('.task.open')`, 'Close collapses');
     // Swipe right: To do → Started → Partly done; left: back to Started, then To do.
     await phone.swipe(`${row} .main`, 160);

@@ -1,5 +1,28 @@
 # Prompts
 
+## Improve UI, 13 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort high
+-->
+
+In todo/
+
+- The option to collapse the focused Todo is at the bottom and I need to scroll to get to it. I prefer it near the top, near the title.
+- Even while adding a new TODO, allow other options like due date, etc. The full set of options can be visible even then. Again, this could be an opportunity to simplify the codebase.
+- What observability do you need to understand my usage patterns - even from a UI convenience perspective - to improve the app or find flaws automatically? Maybe include those (not polluting Dropbox, keep it in Plutonium) and suggest a prompt to run and when to run it at?
+
+--- <!-- steering -->
+
+I was typing on other windows! This took some of my keys
+
+---
+
+Deploy and commit
+
+<!-- claude --resume e95b2a67-40ee-4626-97c6-cb052a1fcaea -->
+
 ## Improve UI, 12 Dec 2026
 
 <!--

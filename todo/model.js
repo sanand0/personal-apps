@@ -80,6 +80,15 @@ export function setMention(text, { add, remove }) {
   return s.skip + body;
 }
 
+// A date, priority or @tag operation applied to a task's first line. The app shows saved tasks this way before the
+// server answers, and builds the task being added the same way.
+export function retext(text, op, captured) {
+  if (op.type === 'due') return setDue(text, { ...op, captured: captured || capturedOf(text) });
+  if (op.type === 'priority') return setPriority(text, op.priority);
+  if (op.type === 'mention') return setMention(text, op);
+  return text;
+}
+
 // The date a task was captured, if its text still says.
 export function capturedOf(text) {
   const s = splitPrefix(text);
@@ -166,8 +175,7 @@ export function project(state, outbox, today) {
       case 'due': case 'priority': case 'mention':
         if (!item) break;
         mark(item);
-        item.text = op.type === 'due' ? setDue(item.text, { ...op, captured: item.captured || capturedOf(item.text) })
-          : op.type === 'priority' ? setPriority(item.text, op.priority) : setMention(item.text, op);
+        item.text = retext(item.text, op, item.captured);
         Object.assign(item, clearMeta(item), parseMeta(item.text));
         break;
       case 'schedule':
@@ -242,11 +250,12 @@ export function parseMeta(text) {
   return meta;
 }
 
-// Capture: add today's date unless the text already starts with a date, a priority or On/By.
+// Capture: add today's date after any priority, unless the text already has a date phrase (a date, On or By).
 export function withCaptureDate(text, today) {
   const first = text.trimStart();
-  if (new RegExp(`^(?:P[0-3]: |On |By |${DATE})`).test(first)) return first;
-  return `${fmtDate(today)}. ${first}`;
+  const s = splitPrefix(first.split('\n')[0]);
+  if (s.date) return first;
+  return s.pri + `${fmtDate(today)}. ` + first.slice(s.pri.length);
 }
 
 // Split pasted Markdown into separate items; nested lines stay with their parent as details.

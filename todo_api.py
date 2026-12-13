@@ -9,6 +9,7 @@ Browser routes (same-origin JSON, like Swipe):
   POST /todo/api/push/subscribe        {subscription, name}
   POST /todo/api/push/unsubscribe      {endpoint}
   POST /todo/api/push/test
+  POST /todo/api/usage   {events:[...]} UI usage events, kept beside the journal on Plutonium (todo/usage.js)
 
 Agent routes (non-browser: header X-Todo-Agent, no Origin): see todo/AGENTS.md.
 """
@@ -46,6 +47,8 @@ class TodoService:
         self.home_url = cfg.get('home_origin', '').rstrip('/')
         self.queue = []
         self.queue_event = threading.Event()
+        self.usage_lock = threading.Lock()
+        self.usage_seen = set()  # (session, n) already written, so a beacon that repeats a fetch is not counted twice
 
     # ------------------------------------------------------------ background work
 
@@ -251,6 +254,58 @@ class TodoService:
         return f'{self.home_url}/view?f=/~/{rel}'
 
 
+    # ------------------------------------------------------------ usage
+
+    def record_usage(self, events, device):
+        """Append UI usage events to usage-YYYY-MM.jsonl beside the journal: Plutonium only, never Dropbox."""
+        if not isinstance(events, list) or len(events) > 500:
+            raise ValueError('expected up to 500 events')
+        lines = []
+        with self.usage_lock:
+            for event in events:
+                if not isinstance(event, dict) or not isinstance(event.get('e'), str):
+                    continue
+                key = (str(event.get('s', '')), event.get('n'))
+                if key in self.usage_seen:
+                    continue
+                line = json.dumps({**event, 'device': device, 'got': iso()}, ensure_ascii=False, separators=(',', ':'))
+                if len(line) <= 4000:
+                    self.usage_seen.add(key)
+                    lines.append(line + '\n')
+            if len(self.usage_seen) > 50000:
+                self.usage_seen.clear()
+            if lines:
+                with (self.store.root / f"usage-{now().strftime('%Y-%m')}.jsonl").open('a', encoding='utf-8') as f:
+                    f.write(''.join(lines))
+        return len(lines)
+
+    def usage(self, days=14):
+        """Usage events and journal rows (without task Markdown) from the last `days` days, for a usage review."""
+        cutoff = now() - dt.timedelta(days=days)
+
+        def rows(prefix):
+            for path in sorted(self.store.root.glob(f'{prefix}-*.jsonl')):
+                if path.stem.removeprefix(prefix + '-') < cutoff.strftime('%Y-%m'):
+                    continue
+                for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+                    try:
+                        row = json.loads(line)
+                        if dt.datetime.fromisoformat(row.get('got') or row['time']) >= cutoff:
+                            yield row
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        continue
+
+        journal = []
+        for row in rows('journal'):
+            op = row.get('op') or {}
+            slim = {'time': row.get('time'), 'kind': row.get('kind'), 'type': op.get('type') or row.get('type'), 'op': op.get('id'),
+                    'task': row.get('task') or (op.get('task') or {}).get('id'), 'status': row.get('status'),
+                    'device': row.get('device'), 'who': row.get('who'), 'agent': row.get('agent'), 'error': row.get('error'),
+                    'added': row.get('added'), 'removed': row.get('removed'), 'changed': row.get('changed')}
+            journal.append({k: v for k, v in slim.items() if v is not None})
+        return {'since': iso(cutoff), 'events': list(rows('usage')), 'journal': journal}
+
+
 def body_json(handler, limit=2 * 1024 * 1024):
     if handler.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
         raise ValueError('json only')
@@ -356,6 +411,11 @@ def route(handler, todo, method, path, query):
                 todo.save_subscriptions(subs)
             handler.json({'ok': removed, 'devices': len(subs)})
             return True
+        if method == 'POST' and path == '/todo/api/usage':
+            body = body_json(handler, 512 * 1024)
+            device = handler.sync_device()
+            handler.json({'ok': todo.record_usage(body.get('events'), device.get('device_name') or device.get('browser_device_id', ''))})
+            return True
         if method == 'POST' and path == '/todo/api/push/test':
             body_json(handler, 4096)
             row = store.notify(f'test:{new_id()}', 'TODO test', 'Notifications work on this device.', '#/today', 'test')
@@ -381,6 +441,8 @@ def agent_api(handler, todo, method, path, query, agent):
             handler.json({k: data[k] for k in ('rev', 'items', 'conflicts', 'today', 'runs', 'writes')})
         elif sub == 'stats':
             handler.json(store.stats())
+        elif sub == 'usage':
+            handler.json(todo.usage(min(max(int(query.get('days', ['14'])[0]), 1), 92)))
         elif sub == 'history':
             handler.json({'history': store.task_history(query.get('task', [''])[0])})
         elif sub == 'search':

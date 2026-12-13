@@ -17,6 +17,7 @@
   todo.py card TASK --question Q --a A --b B [--context C] [--delegate-on-a Codex]
   todo.py handoff TASK --agent ChatGPT --prompt-file FILE
   todo.py stats                                 suggestion outcomes for pending-actions
+  todo.py usage [--days 14]                     UI usage events and journal rows, for todo/usage-review.md
 
 Environment: TODO_URL (default https://plutonium.tail87dc61.ts.net:8443), TODO_AGENT (default: --agent or "cli").
 Completion needs --verified and evidence; tasks that imply sending, publishing, paying, merging, deploying, deleting
@@ -92,6 +93,7 @@ def main():
     s.add_argument('--kind', default='decide'); s.add_argument('--delegate-on-a')
     s = sub.add_parser('handoff'); s.add_argument('task'); s.add_argument('--prompt-file', required=True)
     sub.add_parser('stats')
+    s = sub.add_parser('usage'); s.add_argument('--days', type=int, default=14)
     a = p.parse_args()
     agent = a.agent
     if a.cmd == 'ready':
@@ -145,6 +147,8 @@ def main():
     elif a.cmd == 'handoff':
         out = call('POST', 'handoff', {'task': ref(a.task), 'agent': agent,
                                        'prompt': Path(a.prompt_file).read_text(encoding='utf-8')}, agent=agent)
+    elif a.cmd == 'usage':
+        out = call('GET', f'usage?days={a.days}', agent=agent)
     else:
         out = call('GET', 'stats', agent=agent)
     print(json.dumps(out, ensure_ascii=False, indent=1))

@@ -1,8 +1,9 @@
 import { db, empty, getJSON, history as fetchHistory, onRemoteSync, postJSON, searchArchive, sync, waitForChange } from './sync.js';
 import {
   addDays, daysBetween, displayText, dueState, filterSort, fmtDate, isOpen, isoDate, keyOf, matches, newId, opId,
-  project, ref, relDay, resultOf, setResult, source, splitPrefix, withCaptureDate,
+  parseMeta, project, ref, relDay, resultOf, retext, setResult, source, splitPrefix, withCaptureDate,
 } from './model.js';
+import { as, how, track } from './usage.js';
 import { element, markdown, reference } from '/swipe/markdown.js';
 import { deviceName, initializeDevice, openDeviceNameDialog } from '/shared/device.js';
 
@@ -14,10 +15,11 @@ const AGENT_NOTE = 'An agent tag on an accepted Queue task authorises low-risk w
 let local = empty();
 let items = [];
 let selectedKey, openKey, editingKey, historyKey, histories = {};
+let opened = null, openHow = '';  // the open task, for usage: since when, how far the page scrolled, how many changes
 let syncError = '', syncTimer, backoff = 2000, toastTimer, toastUndo, deferRender = false;
 const ghosts = new Map();       // key -> {afterKey, view, list}: changed this session, still shown where it was
 const drafts = {};              // key -> unsaved text in an open task's editor (survives re-renders and reloads)
-let newTask = null;             // {section}: the task being added, shown open at the top of its list (key NEW) until saved
+let newTask = null;             // {section, state, pre, result, at, from}: the task being added, open at the top of its list (key NEW)
 const NEW = 'new';
 const showMore = {};
 let chips = [], sort = 'manual', query = '', archive = { q: '', items: [] }, doneFilter = 'all';
@@ -43,6 +45,7 @@ addEventListener('hashchange', () => {
   const r = route();
   if (r.view === 't') return openTask(r.arg);
   if (r.view === 'done' && r.params.get('f')) doneFilter = r.params.get('f');
+  track('view', { to: r.view, how: how() });
   // Choosing a view leaves search.
   query = '';
   $('search').value = '';
@@ -56,6 +59,7 @@ function openTask(key) {
   const item = items.find((i) => keyOf(i) === key || i.id === key || i.key === key);
   if (!item) { toast('That task is not in @todo.md now'); return go('#/queue'); }
   openKey = selectedKey = keyOf(item);
+  openHow = 'link';
   const view = item.section === 'done' || item.expired ? 'done' : item.section === 'suggested' ? 'suggested' : item.section;
   history.replaceState(null, '', `#/${view}`);
   render();
@@ -87,10 +91,13 @@ function act(type, item, extra = {}, label) {
       if (ghosts.has(old)) { ghosts.set(item.id, ghosts.get(old)); ghosts.delete(old); }
       if (drafts[old] != null) { drafts[item.id] = drafts[old]; delete drafts[old]; }
       if (openKey === old) openKey = item.id;
+      if (opened?.key === old) opened.key = item.id;
       if (selectedKey === old) selectedKey = item.id;
     }
     op.task = { ...ref(item, local.state?.rev), id: item.id };
   }
+  track('op', { type, op: op.id, task: item?.id, how: how(), ...(opened && item && opened.key === item.id ? { open: Date.now() - opened.at } : {}) });
+  if (opened && item && opened.key === item.id) opened.ops++;
   if (item && HOLD_TYPES.has(type)) {
     // State changes go out at once. Reversing one within 5 s sends a quiet undo instead: the server restores the line
     // exactly and neither shows in the history.
@@ -102,6 +109,7 @@ function act(type, item, extra = {}, label) {
       const quiet = { id: opId(), type: 'undo', target: last.op.id, quiet: true, time: op.time, task: op.task, restore: last.before };
       void save((state) => ({ ...state, outbox: [...state.outbox, quiet], undo: state.undo.filter((u) => u.op !== last.op.id) }));
       if (label) toast('Reverted');
+      track('revert', { type, task: item.id, ms: Date.now() - last.at, how: how() });
       return null;
     }
     if (next !== prev) lastChange.set(item.id, { op, prev, at: Date.now(),
@@ -118,6 +126,7 @@ async function undo(target) {
   if (!entry) return toast('Nothing to undo');
   // An undo operation: the outbox keeps their order, and the server refuses if the task changed since.
   const op = { id: opId(), type: 'undo', target: entry.op, time: new Date().toISOString() };
+  track('undo', { label: entry.label, target: entry.op, age: Date.now() - entry.time, how: how() });
   await save((state) => ({ ...state, outbox: [...state.outbox, op], undo: state.undo.filter((u) => u.op !== entry.op) }));
   toast('Undone');
 }
@@ -131,7 +140,9 @@ function complete(item) {
   if (finished) {
     const ghost = ghosts.get(item.id || key);
     const spot = ghost?.moved && spotOf(item);  // you dragged it while done: it reopens where you put it
-    act(item.skip ? 'unskip' : 'state', item, { ...(item.skip ? {} : { to: ' ' }), after_key: ghost?.afterKey }, 'Reopened');
+    // Unchecking right after checking goes back to the state it had (Started stays Started): a quiet undo.
+    const back = item.id && lastChange.get(item.id)?.prev;
+    act(item.skip ? 'unskip' : 'state', item, { ...(item.skip ? {} : { to: ['>', '.'].includes(back) ? back : ' ' }), after_key: ghost?.afterKey }, 'Reopened');
     // Only Queue and Inbox lists can be reordered, so the view names the section it returns to.
     if (spot) moveAmong(item, ...spot, ghost.view === 'inbox' ? 'inbox' : 'queue');
     return;
@@ -141,6 +152,7 @@ function complete(item) {
 }
 
 function setState(item, to) {
+  if (item.isNew) return change(item, 'state', { to });
   if (to === 'x') {
     // Done means done, even for a skipped task (complete() alone would toggle it back to to-do).
     if (item.skip) { rememberGhost(item); act('unskip', item, {}); act('state', item, { to: 'x' }, 'Done'); buzz(); return; }
@@ -184,6 +196,7 @@ async function runSync(force = false) {
     local = await db();
     const fresh = local.failed.filter((f) => !f.seen);
     if (fresh.length) {
+      for (const f of fresh) track('op-failed', { type: f.op.type, op: f.op.id, error: String(f.error).slice(0, 200) });
       toast(`Couldn't apply: ${fresh.at(-1).error}`);
       await db((state) => ({ ...state, failed: state.failed.map((f) => ({ ...f, seen: true })) }));
       local = await db();
@@ -193,6 +206,7 @@ async function runSync(force = false) {
     else scheduleSync(60000);
     watchServer();
   } catch (error) {
+    if (navigator.onLine && error.message !== syncError) track('sync-error', { msg: error.message.slice(0, 200) });
     syncError = navigator.onLine ? error.message : '';
     renderStatus();
     backoff = Math.min(backoff * 2, 60000);
@@ -348,7 +362,6 @@ const ICONS = {
   top: '<path d="M5 4h10M10 16V8M6.5 11.5 10 8l3.5 3.5"/>',
   move: '<path d="M4 10h11M11 6l4 4-4 4"/>',
   keep: '<path d="M6 3h8v14l-4-3-4 3z"/>',
-  close: '<path d="m5 5 10 10M15 5 5 15"/>',
   collapse: '<path d="m5 12.5 5-5 5 5"/>',
 };
 function iconButton(name, label, fn, cls = '') {
@@ -404,8 +417,9 @@ function taskRow(item, { ghost = false, draggable = false } = {}) {
     handle.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.3"/><circle cx="10.5" cy="3.5" r="1.3"/><circle cx="5.5" cy="8" r="1.3"/><circle cx="10.5" cy="8" r="1.3"/><circle cx="5.5" cy="12.5" r="1.3"/><circle cx="10.5" cy="12.5" r="1.3"/></svg>';
     handle.addEventListener('pointerdown', (e) => startDrag(e, row, item));
     row.append(handle);
-  } else if (open) {
-    row.append(iconButton('close', 'Close', () => closePanel(item), 'close-panel'));
+  } else if (open && !item.isNew) {
+    // Collapse sits beside the title and stays in view while a long open task scrolls.
+    row.append(iconButton('collapse', 'Collapse (Esc)', () => closePanel(item, 'button'), 'close-panel'));
   } else row.append(element('span'));
   if (!item.archive && !open) enableSwipe(row, main, item);
   row.addEventListener('focus', () => { selectedKey = key; markSelected(); });
@@ -414,7 +428,7 @@ function taskRow(item, { ghost = false, draggable = false } = {}) {
 
 // Opening shows the task; only a second click on its text (or E) makes the text editable.
 function toggleOpen(key, focusField) {
-  if (openKey && openKey !== key) commitDraft(openKey);
+  if (openKey && openKey !== key) { commitDraft(openKey); openHow = 'switch'; }
   openKey = openKey === key ? undefined : key;
   editingKey = openKey && focusField === 'text' ? key : undefined;
   selectedKey = key;
@@ -440,7 +454,13 @@ function startEditing(key) {
 
 function stopEditing(key, save = true) {
   if (key === NEW) return save ? submitNew() : cancelNew();
-  if (save) commitDraft(key); else { delete drafts[key]; persistDrafts(); }
+  if (save) commitDraft(key);
+  else {
+    const item = items.find((i) => keyOf(i) === key);
+    if (item && drafts[key] != null && drafts[key] !== editable(item)) track('edit-discard', { task: key });
+    delete drafts[key];
+    persistDrafts();
+  }
   if (editingKey === key) editingKey = undefined;
   persistDrafts();
   render();
@@ -460,23 +480,27 @@ function restoreDrafts() {
   try { saved = JSON.parse(localStorage.getItem(DRAFTS) || 'null'); } catch {}
   if (!saved) return;
   Object.assign(drafts, saved.drafts || {});
-  newTask = saved.newTask || null;
+  newTask = saved.newTask ? { state: ' ', pre: '', result: '', at: Date.now(), ...saved.newTask } : null;
   if (newTask) { drafts[NEW] ??= ''; openKey = editingKey = NEW; }
   else if (saved.open && drafts[saved.open] != null) openKey = editingKey = saved.open;
 }
 
 // Adding opens an empty task at the top of Queue (or Inbox), with room to write details: Enter is a new line.
-function openNew(section, text = '') {
+function openNew(section, text = '', from = how()) {
   section ||= route().view === 'inbox' ? 'inbox' : 'queue';
   if (openKey && openKey !== NEW) commitDraft(openKey);
-  newTask = { section };
+  if (!newTask) track('add-open', { section, from });
+  newTask ??= { section, state: ' ', pre: '', result: '', at: Date.now(), from };
+  newTask.section = section;
   if (text || drafts[NEW] == null) drafts[NEW] = text;
   openKey = editingKey = selectedKey = NEW;
   query = '';
   $('search').value = '';
   if (route().view !== section) history.pushState(null, '', `#/${section}`);
   persistDrafts();
-  render();
+  // Render now, even mid-tap (the + button's click has already landed), so the box exists to focus while the tap
+  // still counts as a gesture: a phone shows its keyboard only then.
+  render(true);
   const area = document.querySelector(`.task[data-key="${NEW}"] [data-field=text]`);
   if (area) {
     area.focus({ preventScroll: true });
@@ -486,6 +510,7 @@ function openNew(section, text = '') {
 }
 
 function cancelNew() {
+  if (newTask) track('add-cancel', { ms: Date.now() - newTask.at, chars: (drafts[NEW] ?? '').length, how: how() });
   newTask = null;
   delete drafts[NEW];
   if (openKey === NEW) openKey = editingKey = undefined;
@@ -493,21 +518,60 @@ function cancelNew() {
   render();
 }
 
-// Saving the new task adds it and leaves it open, so its date, priority and @tags can be set next.
+// The task being added, as a task: its date, priority, state and result are set before it exists, and Add sends them
+// in one `add` (a Done task also sends its completion). It then collapses, ready for the next one.
+function newItem(section) {
+  const text = setResult(newTask.pre + (drafts[NEW] ?? '').split('\n')[0], newTask.result);
+  return { isNew: true, id: NEW, fp: NEW, text, body: '', section, state: newTask.state, ...parseMeta(text) };
+}
+
 function submitNew() {
-  const text = (drafts[NEW] ?? '').replace(/\s+$/, '').replace(/^\s*\n/, '');
-  const section = newTask?.section || 'queue';
-  if (!text.trim()) return cancelNew();
+  const draft = (drafts[NEW] ?? '').replace(/\s+$/, '').replace(/^\s*\n/, '');
+  if (!draft.trim() || !newTask) return cancelNew();
+  const { section, state, pre, result } = newTask;
+  const [first, ...details] = draft.split('\n');
+  const text = withCaptureDate([setResult(pre + first.trim(), result), ...details].join('\n'), today());
   const id = newId();
-  const op = { id: opId(), type: 'add', time: new Date().toISOString(), new: { id, text: withCaptureDate(text, today()), section } };
+  const time = new Date().toISOString();
+  const op = { id: opId(), type: 'add', time, new: { id, text, section, ...(state === '>' || state === '.' ? { state } : {}) } };
+  const ops = [op];
+  // Done is a completion after the add, so the task goes to today's Done log like any other. It stays on screen,
+  // struck through, until the view changes.
+  if (state === 'x') {
+    ops.push({ id: opId(), type: 'state', time, to: 'x', task: { id, fp: id, text: text.split('\n')[0], base: local.state?.rev } });
+    ghosts.set(id, { afterKey: null, view: section, list: '' });
+  }
+  const meta = parseMeta(text);
+  track('add', { op: op.id, task: id, section, state, ms: Date.now() - newTask.at, from: newTask.from, how: how(), lines: details.length + 1,
+    chars: draft.length, date: meta.on ? 'on' : meta.by ? 'by' : '', priority: meta.priority ?? null, mentions: meta.mentions?.length || 0, result: !!result });
   newTask = null;
   delete drafts[NEW];
-  openKey = selectedKey = id;
-  editingKey = undefined;
-  void save((state) => ({ ...state, outbox: [...state.outbox, op],
+  openKey = editingKey = undefined;
+  selectedKey = id;
+  void save((state) => ({ ...state, outbox: [...state.outbox, ...ops],
     undo: [...state.undo, { op: op.id, task: id, label: 'Added', time: Date.now() }].slice(-20) }));
   toast('Added', op.id);
   requestAnimationFrame(() => focusTask(id));
+}
+
+// Every control in an open task changes it through here. A saved task sends an operation; the task being added
+// changes its draft instead, with the same text rules (model.js retext) the server uses.
+function change(item, type, extra = {}, label) {
+  if (!item.isNew) { commitDraft(keyOf(item)); return act(type, item, extra, label); }
+  track('add-field', { type, how: how() });
+  if (type === 'state') newTask.state = extra.to;
+  else if (type === 'result') newTask.result = extra.value;
+  else {
+    const [first, ...details] = (drafts[NEW] ?? '').split('\n');
+    const s = splitPrefix(retext(newTask.pre + first, { type, ...extra }));
+    newTask.pre = s.pri + s.date;
+    drafts[NEW] = [s.rest, ...details].join('\n');
+    // A re-render keeps the box being typed in as it is, so an @tag added to the text must go into it directly.
+    const area = document.querySelector(`.task[data-key="${NEW}"] [data-field=text]`);
+    if (area && area.value !== drafts[NEW]) area.value = drafts[NEW];
+  }
+  persistDrafts();
+  render();
 }
 
 // Clicking anywhere outside the open task saves any edit and collapses it.
@@ -517,6 +581,7 @@ document.addEventListener('click', (e) => {
   const key = openKey;
   commitDraft(key);
   openKey = editingKey = undefined;
+  openHow = 'outside';
   render();
 });
 
@@ -528,9 +593,10 @@ const releasePointer = () => setTimeout(() => { pointerHeld = false; if (renderP
 document.addEventListener('pointerup', releasePointer, true);
 document.addEventListener('pointercancel', releasePointer, true);
 
-function closePanel(item) {
+function closePanel(item, why = '') {
   commitDraft(keyOf(item));
   openKey = editingKey = undefined;
+  openHow = why;
   render();
   focusTask(keyOf(item));
 }
@@ -593,7 +659,7 @@ function dueControls(item) {
   const t = today();
   const kind = item.on ? 'on' : item.by ? 'by' : '';
   const date = item.on || item.by || '';
-  const set = (patch, label) => { commitDraft(keyOf(item)); act('due', item, { kind, date, at: item.at || null, estimated: !!item.estimated, ...patch }, label); };
+  const set = (patch, label) => change(item, 'due', { kind, date, at: item.at || null, estimated: !!item.estimated, ...patch }, label);
   const nodes = [segmented('Date', [['', 'None'], ['on', 'Remind', 'Reminder: On DATE'], ['by', 'Due', 'Deadline: By DATE']], kind, (k) => {
     if (!k) return set({ kind: null, date: null }, 'Date removed');
     set({ kind: k, date: date || addDays(t, 1), at: k === 'on' ? item.at || null : null, estimated: k === 'by' ? !!item.estimated : false },
@@ -647,7 +713,7 @@ function mentionControls(item) {
   for (const name of item.mentions || []) {
     const chip = element('span', '@' + name, 'pill mention-chip');
     const x = element('button', '×'); x.type = 'button'; x.ariaLabel = `Remove @${name}`;
-    x.onclick = (e) => { e.stopPropagation(); commitDraft(keyOf(item)); act('mention', item, { remove: name }, `Removed @${name}`); };
+    x.onclick = (e) => { e.stopPropagation(); change(item, 'mention', { remove: name }, `Removed @${name}`); };
     chip.append(x);
     wrap.append(chip);
   }
@@ -662,8 +728,8 @@ function mentionControls(item) {
   const add = () => {
     const name = input.value.trim().replace(/^@/, '');
     if (!/^[A-Za-z][\w-]{0,30}$/.test(name)) { if (input.value.trim()) toast('Use letters, digits, - or _'); return; }
-    commitDraft(keyOf(item));
-    act('mention', item, { add: name }, `Added @${name}`);
+    input.value = '';
+    change(item, 'mention', { add: name }, `Added @${name}`);
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
   // Picking a suggestion from the list adds it at once.
@@ -689,8 +755,9 @@ function panel(item) {
     // Leaving the box saves it. (A re-render replaces the box without a blur, so typing is never interrupted.)
     // On a touch screen the blur comes from the tap's mousedown, just before its click: saving at once would re-render
     // and swallow a tap on Delete, Save or Cancel. So it waits for the click, then saves only if that tap didn't.
+    // The task being added stays a draft while its other fields are set: only Add, Ctrl+Enter or a click outside adds it.
     area.addEventListener('blur', () => {
-      if (rendering) return;
+      if (rendering || key === NEW) return;
       setTimeout(() => {
         if (area.isConnected && document.activeElement !== area && (editingKey === key || drafts[key] != null)) stopEditing(key);
       }, 0);
@@ -713,14 +780,13 @@ function panel(item) {
     // These buttons leave the focus in the box, so no blur-save runs before their own click.
     actions.addEventListener('mousedown', (e) => e.preventDefault());
     if (item.isNew) actions.append(segmented('Add to', [['queue', 'Queue'], ['inbox', 'Inbox']], item.section, (s) => {
-      newTask = { section: s };
+      newTask.section = s;
       persistDrafts();
       history.pushState(null, '', `#/${s}`);
       render();
       document.querySelector(`.task[data-key="${NEW}"] [data-field=text]`)?.focus({ preventScroll: true });
     }));
     nodes.push(actions);
-    if (item.isNew) return nodes;
   } else {
     const view = element('div', undefined, 'text title');
     view.title = 'Click to edit';
@@ -746,37 +812,37 @@ function panel(item) {
   if (item.section === 'suggested') {
     const accept = element('button', 'Accept to Queue', 'primary');
     accept.type = 'button';
-    accept.onclick = () => { commitDraft(key); act('accept', item, {}, 'Accepted to the top of Queue'); };
+    accept.onclick = () => change(item, 'accept', {}, 'Accepted to the top of Queue');
     grid.append(field('Suggestion', accept, skipControls(item, true)));
   } else {
     const state = item.skip ? 'skip' : item.state;
     grid.append(field('State',
       segmented('State', [[' ', 'To do'], ['>', 'Started', 'Started, submitted or handed off: [>]'], ['.', 'Partly done', 'Some progress or waiting for review: [.]'], ['x', 'Done']],
         state, (to) => {
-          commitDraft(key);
+          if (!item.isNew) commitDraft(key);
           setState(item, to);
           if (to === 'x') requestAnimationFrame(() => document.querySelector(`.task.open [data-field=result]`)?.focus({ preventScroll: true }));
         }),
-      skipControls(item)));
+      !item.isNew && skipControls(item)));
     if (!item.skip) grid.append(field('Result', resultControls(item)));
     grid.append(field('Date', ...dueControls(item)));
     grid.append(field('Priority', segmented('Priority', [[null, '–', 'No priority'], [0, 'P0'], [1, 'P1'], [2, 'P2'], [3, 'P3']],
-      item.priority ?? null, (p) => { commitDraft(key); act('priority', item, { priority: p }, p == null ? 'No priority' : `P${p}`); })));
+      item.priority ?? null, (p) => change(item, 'priority', { priority: p }, p == null ? 'No priority' : `P${p}`))));
     grid.append(field('For', mentionControls(item)));
   }
   nodes.push(grid);
+  if (item.isNew) return nodes;
   const tools = element('div', undefined, 'tools');
-  tools.append(iconButton('collapse', 'Close', () => closePanel(item), 'collapse'));
   if ((isOpen(item) || ghosts.has(keyOf(item))) && item.section !== 'suggested') tools.append(iconButton('top', 'Top', () => { commitDraft(key); toTop(item); }));
   if (isOpen(item) && item.section !== 'suggested') {
-    if (item.section === 'inbox') tools.append(iconButton('move', 'To Queue', () => { commitDraft(key); act('move', item, { section: 'queue' }, 'Moved to Queue'); }, 'primary'));
-    if (item.section === 'queue') tools.append(iconButton('move', 'To Inbox', () => { commitDraft(key); act('move', item, { section: 'inbox' }, 'Moved to Inbox'); }));
+    if (item.section === 'inbox') tools.append(iconButton('move', 'To Queue', () => change(item, 'move', { section: 'queue' }, 'Moved to Queue'), 'primary'));
+    if (item.section === 'queue') tools.append(iconButton('move', 'To Inbox', () => change(item, 'move', { section: 'inbox' }, 'Moved to Inbox')));
     if (item.expired) tools.append(iconButton('keep', 'Keep', () => act('keep', item, {}, 'Kept: won\'t expire'), 'primary'));
   }
   tools.append(element('span', undefined, 'spacer'));
   tools.append(iconButton('history', 'History', () => toggleHistory(item)));
   tools.append(iconButton('link', 'Copy link', () => copyLink(item)));
-  tools.append(iconButton('trash', 'Delete', () => { delete drafts[key]; act('delete', item, {}, 'Deleted'); openKey = editingKey = undefined; }, 'danger'));
+  tools.append(iconButton('trash', 'Delete', () => { delete drafts[key]; act('delete', item, {}, 'Deleted'); openKey = editingKey = undefined; openHow = 'delete'; }, 'danger'));
   nodes.push(tools);
   if (historyKey === key) nodes.push(historyList(item));
   return nodes;
@@ -799,8 +865,8 @@ function resultControls(item) {
     const value = input.value.trim();
     if (value !== saved) {
       saved = value;
-      commitDraft(key);
-      act('edit', item, { text: setResult(item.text, value) + source(item).slice(item.text.length), base_text: source(item) },
+      if (item.isNew) change(item, 'result', { value });
+      else change(item, 'edit', { text: setResult(item.text, value) + source(item).slice(item.text.length), base_text: source(item) },
         value ? 'Result saved' : 'Result removed');
     }
     if (finish && value && item.state !== 'x') setState(item, 'x');
@@ -916,7 +982,7 @@ function enableSwipe(row, main, item) {
     if (!active || Math.abs(dx) <= 80) return;
     const to = stepTo(item, dx > 0 ? 1 : -1);
     if (to === undefined) return;
-    setState(item, to);
+    as('swipe', () => setState(item, to));
     buzz();
   };
   main.addEventListener('pointerup', end);
@@ -960,7 +1026,7 @@ function startDrag(e, row, item) {
     for (const r of siblings()) r.classList.remove('drop-before');
     if (target === row.nextElementSibling || (!target && !row.nextElementSibling)) return;
     const rows = siblings();
-    place(item, rows, target ? rows.indexOf(target) : rows.length);
+    as('drag', () => place(item, rows, target ? rows.indexOf(target) : rows.length));
   };
   row.addEventListener('pointermove', move);
   row.addEventListener('pointerup', up, { once: true });
@@ -1014,15 +1080,16 @@ function moveRelative(item, { before, after }, section = item.section) {
 
 // ------------------------------------------------------------------ adding
 
-$('add').onclick = () => openNew();
+$('add').onclick = () => openNew(undefined, '', 'button');
 
 // The task being added, open at the top of its list.
 function newRow(view) {
   if (!newTask || newTask.section !== view) return null;
-  return taskRow({ isNew: true, id: NEW, fp: NEW, text: '', body: '', section: view, state: ' ' });
+  return taskRow(newItem(view));
 }
 
 for (const d of document.querySelectorAll('dialog')) {
+  new MutationObserver(() => d.open && track('dialog', { name: d.id, how: how() })).observe(d, { attributes: true, attributeFilter: ['open'] });
   d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
   for (const c of d.querySelectorAll('[data-close]')) c.onclick = () => d.close();
 }
@@ -1083,7 +1150,7 @@ function clearButton() {
   const finished = [...ghosts].filter(([k, g]) => g.view === view && items.some((i) => (keyOf(i) === k || i.id === k) && (i.state === 'x' || i.skip)));
   const btn = element('button', 'Clear completed', 'quiet');
   btn.type = 'button';
-  btn.onclick = () => { for (const [k, g] of ghosts) if (g.view === view) ghosts.delete(k); render(); };
+  btn.onclick = () => { track('clear', { view, n: finished.length }); for (const [k, g] of ghosts) if (g.view === view) ghosts.delete(k); render(); };
   // Always present (hidden when empty) so the header never changes height.
   btn.style.visibility = finished.length ? '' : 'hidden';
   return btn;
@@ -1102,7 +1169,7 @@ function toolbar(view, pool) {
     const o = element('option', label); o.value = value; select.append(o);
   }
   select.value = sort;
-  select.onchange = () => { sort = select.value; ghosts.clear(); render(); };
+  select.onchange = () => { sort = select.value; track('sort', { sort, view }); ghosts.clear(); render(); };
   sortWrap.append(select);
   bar.append(sortWrap, element('span', undefined, 'divider'));
   const options = [['urgent', 'P0–P1'], ['dated', 'Dated'], ['overdue', 'Overdue'], ['mine', 'Mine']];
@@ -1115,7 +1182,11 @@ function toolbar(view, pool) {
     const chip = element('button', label, 'chip');
     chip.type = 'button';
     chip.setAttribute('aria-pressed', String(chips.includes(value)));
-    chip.onclick = () => { chips = chips.includes(value) ? chips.filter((c) => c !== value) : [...chips, value]; ghosts.clear(); render(); };
+    chip.onclick = () => {
+      chips = chips.includes(value) ? chips.filter((c) => c !== value) : [...chips, value];
+      track('filter', { chip: value, on: chips.includes(value), view });
+      ghosts.clear(); render();
+    };
     bar.append(chip);
   }
 }
@@ -1298,7 +1369,7 @@ function renderDone(t, params) {
     const chip = element('button', label, 'chip');
     chip.type = 'button';
     chip.setAttribute('aria-pressed', String(doneFilter === value));
-    chip.onclick = () => { doneFilter = value; render(); };
+    chip.onclick = () => { doneFilter = value; track('filter', { chip: value, on: true, view: 'done' }); render(); };
     bar.append(chip);
   }
   if (doneFilter === 'expired') {
@@ -1406,10 +1477,15 @@ function renderSearch(t) {
   return frag;
 }
 
-let archiveTimer;
+// A search is logged once you pause, with what it found: searches that find nothing, or that you repeat, are the
+// filters and views the app is missing.
+let archiveTimer, searchTimer;
 $('search').addEventListener('input', () => {
   query = $('search').value.trim();
   render();
+  clearTimeout(searchTimer);
+  if (query) searchTimer = setTimeout(() => track('search', { q: query.slice(0, 80), hits: content.querySelectorAll('.task').length,
+    archive: archive.q === query ? archive.items.length : null }), 2000);
   clearTimeout(archiveTimer);
   if (query) archiveTimer = setTimeout(async () => {
     const q = query;
@@ -1474,8 +1550,20 @@ function counts(t) {
   return { today, queue, inbox, agents, done: '' };
 }
 
-function render() {
-  if (pointerHeld) { renderPending = true; return; }
+// Opening and collapsing a task, noticed at render so that every path counts: how it was opened and closed, how long
+// it stayed open, how far the page scrolled meanwhile (a control out of reach shows up here) and how many changes.
+function noteOpen() {
+  if (opened) track('close', { task: opened.key, how: openHow || how(), ms: Date.now() - opened.at, scrolled: opened.scrolled, ops: opened.ops });
+  opened = openKey && openKey !== NEW ? { key: openKey, at: Date.now(), y: scrollY, scrolled: 0, ops: 0 } : null;
+  if (opened) track('open', { task: openKey, how: openHow || how() });
+  openHow = '';
+}
+addEventListener('scroll', () => { if (opened) opened.scrolled = Math.max(opened.scrolled, Math.round(Math.abs(scrollY - opened.y))); }, { passive: true });
+
+function render(now = false) {
+  if (pointerHeld && !now) { renderPending = true; return; }
+  const began = performance.now();
+  if ((opened?.key ?? undefined) !== (openKey === NEW ? undefined : openKey)) noteOpen();
   const t = today();
   items = project(local.state, local.outbox, t);
   const r = route();
@@ -1521,6 +1609,8 @@ function render() {
       if (caret) try { again.setSelectionRange(...caret); } catch {}
     }
   } else if (focused) focusTask(focused, false, true);
+  const ms = performance.now() - began;
+  if (ms > 100) track('slow-render', { ms: Math.round(ms), view, rows: content.querySelectorAll('.task').length });
 }
 
 // Typeahead for @ tags, from what the file already uses.
@@ -1583,7 +1673,7 @@ document.addEventListener('keydown', (e) => {
     n: () => openNew(), a: () => openNew(), '/': () => $('search').focus(), '?': () => $('help').showModal(),
     u: () => undo(), c: () => { ghosts.clear(); render(); },
     1: () => go('#/today'), 2: () => go('#/queue'), 3: () => go('#/inbox'), 4: () => go('#/agents'), 5: () => go('#/done'),
-    Escape: () => { if (openKey) { const k = openKey; commitDraft(k); openKey = editingKey = undefined; render(); focusTask(k); } },
+    Escape: () => { if (openKey) { const k = openKey; commitDraft(k); openKey = editingKey = undefined; openHow = 'esc'; render(); focusTask(k); } },
   };
   const itemMap = item ? {
     x: () => complete(item), ' ': () => complete(item), Enter: () => toggleOpen(keyOf(item)),
@@ -1688,9 +1778,9 @@ $('push-test').onclick = async () => {
   if (r.view === 'done' && r.params.get('f')) doneFilter = r.params.get('f');
   render();
   if (r.view === 't' && local.state) openTask(r.arg);
-  if (sharedText.length) openNew('inbox', [...new Set(sharedText)].join(' '));
+  if (sharedText.length) openNew('inbox', [...new Set(sharedText)].join(' '), 'share');
   // The "Add a task" app shortcut.
-  else if (r.params.get('add')) { history.replaceState(null, '', location.pathname + '#/' + r.view); openNew(); }
+  else if (r.params.get('add')) { history.replaceState(null, '', location.pathname + '#/' + r.view); openNew(undefined, '', 'shortcut'); }
   // An edit left unsaved by a reload: show it.
   else if (openKey) requestAnimationFrame(() => document.querySelector(`#content .task[data-key="${CSS.escape(openKey)}"]`)?.scrollIntoView({ block: 'center' }));
   await runSync();
