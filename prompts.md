@@ -1,6 +1,34 @@
 # Prompts
 
-## Deferred reviews in swipe, 13 Dec 2026.
+## Handle conflicts better, 13 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+codex --model gpt-6.2-sol --config model_reasoning_effort=medium
+-->
+
+Currently, https://plutonium.tail87dc61.ts.net:8443/todo/#/queue reports "Needs attention. An external save undid 1 change(s) made in the app. Reapply them, or keep the file as it is." and shows me 2 buttons: Reapply my changes, and Keep the file.
+
+I wanted to see the task. But Show task says the task is not in @todo.md right now. What was the task? How do I make sure that I can see whatever the app saw / knew?
+
+I didn't want to lose anything, so I clicked Reapply my changes. But it says: "Couldn't apply, this task moved or changed elsewhere..." How do I make sure that I can see everything the app sees and can, just in the interface, easily decide which options to pick and/or edit to decide how the output should be applied?
+
+Feel free to use Dropbox history and any other sources to evaluate and fix.
+
+---
+
+This is too complex, especially on mobile.
+The sheer number of butons at the bottom is overwhelming.
+Make it easier to view the options and select one in-place.
+The option to compare with other related tasks is too complex, especially for mobile.
+
+---
+
+This is fine. Commit and push (including prompts.md).
+
+<!-- codex resume 01a26d99-5628-7c91-a11b-e2337fa1ec0f -->
+
+## Deferred reviews in swipe, 13 Dec 2026
 
 <!--
 cd ~/code/personal-apps/

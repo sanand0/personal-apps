@@ -221,6 +221,29 @@ h2.section { min-height: 1.4rem; }
 h2.section a, h2.section button { min-height: 0; padding: 0 .2rem; margin-block: -.4rem; line-height: 1.4rem; }
 details.banner summary { cursor: pointer; }
 details.banner:not([open]) summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recovery-changes { list-style: none; padding: 0; margin: .5rem 0 0; }
+.recovery-changes li { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; margin: .3rem 0; }
+.recovery-changes span { flex: 1 1 20rem; overflow-wrap: anywhere; }
+#recovery { width: min(35rem, calc(100vw - 1rem)); }
+#recovery p { margin: .55rem 0; }
+#recovery .row { display: flex; flex-wrap: wrap; gap: .4rem; margin: .45rem 0; }
+#recovery .recovery-actions { margin: .8rem 0; }
+#recovery label { display: block; margin-top: .6rem; }
+#recovery select, #recovery input, #recovery textarea { display: block; width: 100%; margin: .25rem 0; }
+#recovery :is(input, select, textarea) { min-height: 40px; border: 1px solid var(--line); background: var(--bg); border-radius: .45rem; padding: .4rem; }
+#recovery :is(textarea, pre) { font: .82rem/1.45 var(--mono); }
+#recovery pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#recovery textarea { resize: vertical; }
+#recovery .primary { background: var(--accent); color: var(--bg); font-weight: 700; }
+#recovery-status:empty { display: none; }
+.recovery-preview { overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: .65rem; padding: .5rem .7rem; background: var(--bg); }
+.recovery-preview small, .recovery-note { color: var(--muted); }
+.recovery-disclosure { border-top: 1px solid var(--line); padding: .25rem 0; }
+#recovery summary { cursor: pointer; padding: .55rem 0; }
+.recovery-editor { padding: .25rem 0 .5rem; }
+.recovery-matches { display: grid; gap: .35rem; }
+.recovery-matches > button { text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recovery-matches > button[aria-expanded="true"] { border-color: var(--accent); }
 .tiles { display: flex; flex-wrap: wrap; gap: .35rem; }
 .tile { display: inline-flex; align-items: baseline; gap: .35rem; padding: .3rem .7rem; border-radius: 2rem; }
 .tile b { display: inline; font-size: 1.05rem; }

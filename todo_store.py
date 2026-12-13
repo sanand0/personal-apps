@@ -16,6 +16,7 @@ import re
 import secrets
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 
 import todo_md as md
@@ -28,6 +29,7 @@ OP_TYPES = {'due', 'priority', 'mention', 'add', 'state', 'skip', 'unskip', 'edi
             'keep', 'accept', 'reject', 'resolve', 'habit', 'check', 'reset', 'prefs'}
 TOKEN = re.compile(r'[A-Za-z0-9_.:-]{1,80}')
 ID = re.compile(r'[a-z0-9]{4,16}')
+TASK_LINK = re.compile(r'https?://[^\s<>\[\]()"\x27]+')
 EXTERNAL = re.compile(r'\b(send|email|e-mail|message|reply|whatsapp|post|publish|deploy|merge|pay|transfer|delete|'
                       r'invite|tell|share|submit|grade|marks?|announce|order|book|buy|sign)\b', re.I)
 
@@ -96,6 +98,8 @@ class TodoStore:
         self.history = {}        # task id -> [journal rows]
         self.conflicts = {}      # conflict id -> row (open ones)
         self.resolved = set()    # conflict ids already decided: never raised again
+        self.noticed_ops = set()
+        self.observed = {}       # revision -> external saves that produced it, in journal order
         self.id_fp = {}          # task id -> fingerprint it last had, to find it again if its ID comment is lost
         self.changed_at = 0.0    # when an external save was last seen
         self.pending_check = None  # the document before a burst of external saves, checked once they settle
@@ -154,9 +158,19 @@ class TodoStore:
                 self.habits[(op['habit'], op['date'])] = row
         elif kind == 'conflict':
             self.conflicts[row['conflict']] = row
+            if row.get('type') == 'overwritten':
+                self.noticed_ops.update(row.get('ops', []))
         elif kind == 'resolve':
+            c = self.conflicts.get(row['conflict'])
+            if c and row.get('original') in c.get('ops', []):
+                remaining = [oid for oid in c['ops'] if oid != row['original']]
+                if remaining:
+                    self.conflicts[row['conflict']] = {**c, 'ops': remaining}
+                    return
             self.conflicts.pop(row['conflict'], None)
             self.resolved.add(row['conflict'])
+        elif kind == 'observe' and row.get('from'):
+            self.observed.setdefault(row['rev'], []).append(row)
         elif kind == 'claim':
             self.claims[row['task']] = row
             if row.get('fp'):
@@ -576,7 +590,7 @@ class TodoStore:
             for g in doc.groups:
                 if g.label == p['group'] and g.month == p['month'] and g.kind == p['section']:
                     return md.insert(lines, g.line + 1, md.reindent(block, old_indent, g.child_indent, nl), nl)
-            kind = p['section'] if p['section'] in ('queue', 'inbox', 'suggested') else 'queue'
+            kind = p['section'] if p['section'] in ('queue', 'inbox', 'suggested', 'done') else 'queue'
         else:
             kind = place_or_kind
         lines, at, child = md.ensure_group(doc, kind, today)
@@ -891,6 +905,7 @@ class TodoStore:
     def apply_meta(self, op, device, who):
         kind = op['type']
         row = {'kind': 'op', 'op': op, 'device': device, 'who': who, 'status': 'applied', 'rev': self.rev}
+        resolution = []
         if kind == 'habit':
             if not TOKEN.fullmatch(str(op.get('habit', ''))) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(op.get('date'))):
                 return {'id': op['id'], 'status': 'invalid', 'error': 'habit and date required'}
@@ -901,21 +916,31 @@ class TodoStore:
                 return {'id': op['id'], 'status': 'invalid', 'error': 'unknown preference'}
         elif kind == 'resolve':
             cid = op.get('conflict')
-            conflict = self.conflicts.get(cid)
+            conflict = self.conflicts.get(cid) if isinstance(cid, str) else None
             if not conflict:
+                if any(op.get('original') in c.get('ops', []) for c in self.conflicts.values()):
+                    return {'id': op['id'], 'status': 'conflict', 'error': 'Review this change in the latest notice.'}
                 row['status'] = 'noop'
             else:
                 try:
-                    self.resolve(conflict, op.get('choice'), op)
-                except (Conflict, ReadOnly) as error:
+                    if conflict['type'] == 'overwritten' and 'original' in op:
+                        result = self.review_overwrite(conflict, op)
+                        if result is None:
+                            return {'id': op['id'], 'status': 'noop', 'rev': self.rev}
+                        row['effects'], row['task'] = result
+                    else:
+                        self.resolve(conflict, op.get('choice'), op)
+                except (Conflict, ReadOnly, ValueError, TypeError, KeyError) as error:
                     return {'id': op['id'], 'status': 'conflict', 'error': str(error)}
-                self.append([{'kind': 'resolve', 'conflict': cid, 'choice': op.get('choice'), 'device': device}])
+                resolution.append({'kind': 'resolve', 'conflict': cid, 'original': op.get('original'),
+                                   'choice': op.get('choice'), 'device': device})
         elif kind in ('check', 'reset'):
             try:
                 self.toggle_list(op)
             except (Conflict, ValueError) as error:
                 return {'id': op['id'], 'status': 'conflict', 'error': str(error)}
-        self.append([row])
+        row['rev'] = self.rev
+        self.append([row, *resolution])
         return {'id': op['id'], 'status': row['status'], 'rev': self.rev}
 
     # ------------------------------------------------------------ reconciliation
@@ -932,7 +957,7 @@ class TodoStore:
             if dt.datetime.fromisoformat(w['time']).timestamp() < cutoff:
                 continue
             keep.append(w)
-            if latest.get(w['task']) is not w:
+            if latest.get(w['task']) is not w or w['op'] in self.noticed_ops:
                 continue
             found = doc.by_id(w['task'])
             exp = w['expect']
@@ -967,14 +992,79 @@ class TodoStore:
                 self.append([{'kind': 'resolve', 'conflict': c['conflict'], 'choice': 'superseded'}])
             cid = 'lost-' + digest(self.rev + ','.join(ops))
             if cid not in self.conflicts:
-                lost = [None] * len(ops)
                 self.append([{'kind': 'conflict', 'conflict': cid, 'type': 'overwritten', 'rev': self.rev,
                               'ops': ops, 'tasks': tasks,
-                              'message': f'An external save undid {len(lost)} change(s) made in the app. Reapply them, '
+                              'message': f'An external save undid {len(ops)} change(s) made in the app. Reapply them, '
                                          'or keep the file as it is.'}])
-                for w in self.watch:
-                    if w['op'] in ops:
-                        w['expect'] = {}
+
+    def review_overwrite(self, conflict, op):
+        """Apply one reviewed change against exactly the file the user compared."""
+        original, choice = op['original'], op.get('choice')
+        if original not in conflict.get('ops', []):
+            return None
+        if op.get('base') != self.rev:
+            raise Conflict('@todo.md changed. Review the latest file before applying this decision.')
+        if choice == 'keep':
+            return [], None
+        row = self.ops.get(original)
+        if not row:
+            raise Conflict('The journal entry for this app change is unavailable.')
+        if choice == 'reapply':
+            lines, effects, tid = self.compute(self.doc, row['op'])
+        elif choice in ('restore', 'replace'):
+            lines, effects, tid = self.review_markdown(row, op)
+        else:
+            raise Conflict('Choose how to resolve this change.')
+        if lines != self.doc.lines and not self.write(''.join(lines), self.raw):
+            self.stat = None
+            raise Conflict('@todo.md changed. Review the latest file before applying this decision.')
+        return effects, tid
+
+    def review_markdown(self, row, op):
+        doc = self.doc
+        restoring = op['choice'] == 'restore'
+        recorded = row.get('effects', [])
+        if len(recorded) != 1:
+            raise Conflict('Use the original action or keep the file for this change.')
+        effect = recorded[0]
+        text = op.get('markdown')
+        if not isinstance(text, str) or len(text) > 100000:
+            raise Conflict('Enter the Markdown for one task.')
+        block = md.parse(text)
+        tasks = block.tasks()
+        if len(tasks) != 1 or tasks[0].start != 0 or any(line.strip() for line in block.lines[tasks[0].end:]):
+            raise Conflict('Enter one checkbox task, with its detail lines indented beneath it.')
+        task = tasks[0]
+        item = None
+        tid = effect['task']
+        if restoring:
+            if doc.by_id(tid):
+                raise Conflict('This task already exists. Select the current task to replace it.')
+        else:
+            line = op.get('line')
+            item = next((i for i in doc.tasks() if i.start + 1 == line), None) if type(line) is int else None
+            if item is None:
+                raise Conflict('Select a task in the current file to replace.')
+            tid = item.id or (new_id() if doc.by_id(tid) else tid)
+            if item.id and len(doc.by_id(item.id)) != 1:
+                raise Conflict('The selected task has a duplicate ID in @todo.md.')
+        title = md.strip_id(task.text).strip()
+        if not title or '<!-- id:' in title:
+            raise Conflict('Enter a task title and remove any malformed ID comment.')
+        block_lines = md.replace_first_line(block.lines[:task.end], task, md.with_id(title, tid))
+        block_lines = [line.rstrip('\r\n') + doc.newline for line in block_lines]
+        if item:
+            updated = md.reindent(block_lines, task.indent, item.indent, doc.newline)
+            lines = doc.lines[:item.start] + updated + doc.lines[item.end:]
+        else:
+            place = effect.get('after') or effect.get('before') or 'queue'
+            lines = self.insert_at(doc, ''.join(block_lines), place, now().date())
+        result, added = self.reparse_find(lines, tid)
+        if not added or added.state is None:
+            raise Conflict('The edited Markdown did not produce a task in @todo.md.')
+        return lines, [{'task': tid, 'change': 'restore' if restoring else 'edit',
+                        'before': self.place(doc, item) if item else None, 'after': self.place(result, added),
+                        'expect': {'markdown': True}}], tid
 
     def resolve(self, conflict, choice, op):
         kind = conflict.get('type')
@@ -1034,8 +1124,58 @@ class TodoStore:
                     'notifications': self.notifications[-50:][::-1], 'runs': self.recent_runs()}
 
     def conflict_json(self, c):
-        return {k: c.get(k) for k in ('conflict', 'type', 'message', 'diff', 'tasks', 'time', 'path', 'mine', 'theirs',
+        data = {k: c.get(k) for k in ('conflict', 'type', 'message', 'diff', 'tasks', 'time', 'path', 'mine', 'theirs',
                                       'run', 'url')}
+        if c['type'] == 'overwritten':
+            data['changes'] = [self.overwrite_change(c, oid) for oid in c.get('ops', [])]
+            count = len(data['changes'])
+            data['message'] = 'Review 1 app change after an external save.' if count == 1 else \
+                f'Review {count} app changes after an external save.'
+        return data
+
+    @lru_cache(maxsize=64)
+    def last_seen_task(self, rev, seq, tid):
+        """Follow the saved file through external edits to the last version with this ID."""
+        # Startup and app writes can break the chain. In those cases the journal's app version is still available.
+        for _ in range(64):
+            text = self.load_snapshot(rev)
+            if text:
+                doc = md.parse(text)
+                found = doc.by_id(tid)
+                if len(found) == 1:
+                    return self.place(doc, found[0])
+            observed = next((r for r in reversed(self.observed.get(rev, [])) if r['seq'] < seq), None)
+            if observed is None:
+                return None
+            rev, seq = observed['from'], observed['seq']
+        return None
+
+    def overwrite_change(self, c, oid):
+        row = self.ops.get(oid, {})
+        effects = row.get('effects', [])
+        tid = row.get('task') or next((effect['task'] for effect in effects), None)
+        effect = next((effect for effect in effects if effect['task'] == tid), {})
+        before, after = effect.get('before'), effect.get('after')
+        last = self.last_seen_task(c['rev'], c['seq'], tid) if tid else None
+        versions = [v['markdown'] for v in (before, after, last) if v]
+        fingerprints = {fp_of_markdown(v) for v in versions}
+        urls = {url.rstrip('.,:;!?') for v in versions for url in TASK_LINK.findall(v)}
+        current = []
+        for item in self.doc.tasks():
+            if tid and item.id == tid:
+                match = 'Same task ID'
+            elif item.fp in fingerprints:
+                match = 'Same task text'
+            elif urls and urls.intersection(url.rstrip('.,:;!?') for url in TASK_LINK.findall(item.markdown(self.doc.lines))):
+                match = 'Shared link'
+            else:
+                continue
+            current.append({**self.place(self.doc, item), 'line': item.start + 1, 'id': item.id, 'match': match})
+        previous_retry = next((r.get('error') for r in reversed(self.history.get(tid, []))
+                               if r.get('who') == 'reapply' and r['op']['id'].startswith(oid + '-r')), None)
+        return {'op': oid, 'task': tid, 'action': row.get('op', {}).get('type'), 'time': row.get('time'),
+                'before': before, 'after': after, 'last_seen': last, 'current': current,
+                'retry_error': previous_retry, 'manual': len(effects) == 1}
 
     def recent_runs(self):
         return sorted(self.runs.values(), key=lambda r: -r.get('seq', 0))[:40]

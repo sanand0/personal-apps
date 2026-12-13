@@ -1,5 +1,5 @@
 # Run with -Mode Stage before Install. Install replaces the live release and restarts the AIChatViewer task.
-param([ValidateSet('Stage','Install','Rollback')][string]$Mode = 'Stage', [string]$Backup)
+param([ValidateSet('Stage','Install','Rollback')][string]$Mode = 'Stage', [string]$Backup, [switch]$KeepBackups)
 $ErrorActionPreference = 'Stop'
 $code = 'C:\code'
 $staged = Join-Path $code 'personal-apps.new'
@@ -228,8 +228,10 @@ if ($Mode -eq 'Install') {
     Probe $port $hostName '/' 200
     Write-Host 'Application installed.'
     # Keep the newest five rollback points; older releases predate journal changes they cannot replay anyway.
-    Get-ChildItem $backups -Directory | Sort-Object Name -Descending | Select-Object -Skip 5 |
-      ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    if (-not $KeepBackups) {
+      Get-ChildItem $backups -Directory | Sort-Object Name -Descending | Select-Object -Skip 5 |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    }
   } catch {
     Write-Warning "Install failed. Restoring the prior task and code from $backupDir."
     Restore-App $backupDir

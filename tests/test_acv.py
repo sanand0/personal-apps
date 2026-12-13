@@ -263,7 +263,7 @@ class Http(unittest.TestCase):
         cfg.update(docs=local_docs, cache=tmp / 'cache', db=tmp / 'state.sqlite', host='plutonium', users=[cls.USER],
                    origin=cls.ORIGIN, upstreams=[{'name': 'graphene', 'url': f'http://127.0.0.1:{cls.upstream.server_port}'}])
         cfg.update(home_origin='https://plutonium.example', tailrun_origin='https://plutonium.example:10000',
-                   swipe=tmp / 'swipe', chats_data=tmp / 'chats')
+                   swipe=tmp / 'swipe', chats_data=tmp / 'chats', todo={'enabled': False})
         cls.svc = acv.Service(cfg)
         cls.svc.refresh_local()
         for u in cls.svc.upstreams:

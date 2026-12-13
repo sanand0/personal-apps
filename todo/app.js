@@ -19,6 +19,7 @@ let opened = null, openHow = '';  // the open task, for usage: since when, how f
 let syncError = '', syncTimer, backoff = 2000, toastTimer, toastUndo, deferRender = false;
 const ghosts = new Map();       // key -> {afterKey, view, list}: changed this session, still shown where it was
 const drafts = {};              // key -> unsaved text in an open task's editor (survives re-renders and reloads)
+const recoveryDrafts = {};
 let newTask = null;             // {section, state, pre, result, at, from}: the task being added, open at the top of its list (key NEW)
 const NEW = 'new';
 const showMore = {};
@@ -470,8 +471,8 @@ function stopEditing(key, save = true) {
 const DRAFTS = 'todo-drafts';
 function persistDrafts() {
   try {
-    if (!Object.keys(drafts).length && !newTask) localStorage.removeItem(DRAFTS);
-    else localStorage.setItem(DRAFTS, JSON.stringify({ drafts, newTask, open: openKey, editing: editingKey }));
+    if (!Object.keys(drafts).length && !Object.keys(recoveryDrafts).length && !newTask) localStorage.removeItem(DRAFTS);
+    else localStorage.setItem(DRAFTS, JSON.stringify({ drafts, recoveryDrafts, newTask, open: openKey, editing: editingKey }));
   } catch {}
 }
 
@@ -480,6 +481,7 @@ function restoreDrafts() {
   try { saved = JSON.parse(localStorage.getItem(DRAFTS) || 'null'); } catch {}
   if (!saved) return;
   Object.assign(drafts, saved.drafts || {});
+  Object.assign(recoveryDrafts, saved.recoveryDrafts || {});
   newTask = saved.newTask ? { state: ' ', pre: '', result: '', at: Date.now(), ...saved.newTask } : null;
   if (newTask) { drafts[NEW] ??= ''; openKey = editingKey = NEW; }
   else if (saved.open && drafts[saved.open] != null) openKey = editingKey = saved.open;
@@ -1498,7 +1500,232 @@ $('search').addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(1); }
 });
 
+let recovery;
+
+function recoveryTask(version) {
+  const [first, ...body] = version.markdown.trimEnd().split(/\r?\n/);
+  const indent = first.match(/^ */)[0].length;
+  const title = first.trimStart().replace(/^-\s+\[[ x.>]\]\s+/, '').replace(/\s*<!-- id:[a-z0-9]+ -->\s*$/, '');
+  return { title, body: body.map((line) => line.slice(indent + 2)).join('\n') };
+}
+
+function recoveryPreview(parent, version) {
+  const { title, body } = recoveryTask(version);
+  const preview = element('div', undefined, 'recovery-preview');
+  preview.append(element('small', [version.month, version.group].filter(Boolean).join(' · ')), markdown(title));
+  if (body) preview.append(markdown(body));
+  parent.append(preview);
+}
+
+function recoveryDisclosure(parent, title) {
+  const details = element('details', undefined, 'recovery-disclosure');
+  details.name = 'recovery-options';
+  details.append(element('summary', title));
+  parent.append(details);
+  return details;
+}
+
+function openRecovery(conflict, change) {
+  const dialog = $('recovery');
+  const body = $('recovery-body');
+  const base = local.state.rev;
+  const sameId = change.current.filter((version) => version.match === 'Same task ID');
+  const current = sameId.length === 1 ? sameId[0] : null;
+  const saved = change.last_seen || change.after || change.before;
+  const latest = current || saved;
+  const actions = element('div', undefined, 'row recovery-actions');
+  const status = $('recovery-status');
+  const message = element('p', current ? 'This task is still in the file.'
+    : sameId.length ? 'More than one task uses the original ID.'
+      : saved ? 'This task is missing from the file. Here’s the last saved version.'
+        : 'The original task text is unavailable.');
+  const preview = element('div');
+  body.replaceChildren(status, message, preview, actions);
+  if (latest) recoveryPreview(preview, latest);
+
+  const previous = local.failed.findLast((f) => f.op.original === change.op);
+  const pending = local.outbox.find((op) => op.original === change.op)?.id
+    || (recovery?.original === change.op && recovery.pending);
+  const writeButton = (parent, label, run, cls) => {
+    button(parent, label, run, cls).dataset.recoveryWrite = '';
+  };
+  const decide = (choice, extra = {}) => {
+    if (local.state.rev !== base || recovery.pending) return;
+    const op = act('resolve', null, { conflict: conflict.conflict, original: change.op, base, choice, ...extra });
+    recovery.pending = op.id;
+    recovery.error = '';
+    updateRecovery();
+  };
+  const keep = button(actions, 'Keep the file', () => decide('keep'));
+  let editing;
+  const editHere = (host, source, destination, trigger, related = false) => {
+    editing?.remove();
+    const key = related ? change.op + ':' + (destination.id || destination.line + ':' + recoveryTask(destination).title) : change.op;
+    const editor = element('div', undefined, 'recovery-editor');
+    const label = element('label', destination
+      ? related ? 'Edit the related task' : 'Edit the current task'
+      : 'Edit the task to restore');
+    const area = element('textarea');
+    label.htmlFor = area.id = 'recovery-markdown';
+    area.rows = 5;
+    area.spellcheck = false;
+    area.value = recoveryDrafts[key] ?? source.markdown;
+    area.oninput = () => { recoveryDrafts[key] = area.value; persistDrafts(); };
+    editing = editor;
+    editor.append(label, area);
+    if (related && saved) {
+      const copy = element('details');
+      copy.append(element('summary', 'Saved task text to copy'), element('pre', saved.markdown));
+      editor.append(copy);
+    }
+    const row = element('div', undefined, 'row');
+    if (destination) {
+      writeButton(row, 'Save to this task', () => decide('replace', { line: destination.line, markdown: area.value }), 'primary');
+    } else {
+      writeButton(row, 'Restore task', () => decide('restore', { markdown: area.value }), 'primary');
+    }
+    button(row, 'Cancel', () => { editor.remove(); trigger.focus(); });
+    editor.append(row);
+    host.append(editor);
+    updateRecovery();
+    area.focus();
+  };
+  const offerEdit = (row, host, label, version, destination, related = false) => {
+    const edit = button(row, label, () => editHere(host, version, destination, edit, related));
+  };
+  const allowEdit = change.manual && sameId.length < 2;
+  const inline = element('div');
+  body.append(inline);
+  if (allowEdit && latest) {
+    offerEdit(actions, inline, recoveryDrafts[change.op] != null ? 'Resume draft…' : current ? 'Edit task…' : 'Review & restore…', latest, current);
+  }
+
+  const versions = [
+    ['Last seen with its original ID', change.last_seen],
+    ['After the app change', change.after],
+    ['Before the app change', change.before],
+  ].filter(([, version], i) => i > 0 || (version && version.markdown !== change.after?.markdown));
+  if (change.action || versions.some(([, version]) => version)) {
+    const history = recoveryDisclosure(body, 'Earlier versions');
+    const pickerLabel = element('label', 'Version');
+    const picker = element('select');
+    pickerLabel.htmlFor = picker.id = 'recovery-version';
+    const view = element('div');
+    for (const [label, version] of versions) {
+      const option = element('option', label + (version ? '' : ' (no task)'));
+      picker.append(option);
+    }
+    const showVersion = () => {
+      const [label, version] = versions[picker.selectedIndex];
+      view.replaceChildren();
+      if (version) recoveryPreview(view, version);
+      else view.append(element('p', 'There was no task in this version.'));
+      const options = element('div', undefined, 'row');
+      view.append(options);
+      if (allowEdit && version) offerEdit(options, view, 'Edit this version…', version, current);
+      if (label === 'After the app change' && change.action) {
+        writeButton(options, 'Retry original action', () => decide('reapply'));
+        if (change.retry_error) view.append(element('p', change.retry_error, 'recovery-note'));
+      }
+      updateRecovery();
+    };
+    history.append(pickerLabel, picker, view);
+    picker.onchange = showVersion;
+    history.addEventListener('toggle', () => { if (history.open && !view.childElementCount) showVersion(); });
+  }
+
+  if (change.manual) {
+    const suggestions = change.current.filter((version) => version !== current);
+    const related = recoveryDisclosure(body, 'Related tasks' + (suggestions.length ? ' (' + suggestions.length + ')' : ''));
+    const matchesBox = element('div');
+    const search = element('input');
+    search.type = 'search';
+    search.placeholder = 'Find another task';
+    search.setAttribute('aria-label', search.placeholder);
+    const showMatches = () => {
+      const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const found = words.length ? local.state.items.filter((item) => matches(item, words)).slice(0, 20) : [];
+      const rows = words.length ? found.map((item) => change.current.find((v) => v.line === item.line) || ({
+        ...item, match: 'Search result',
+        markdown: ' '.repeat(item.indent) + '- [' + item.state + '] ' + item.text + '\n' + item.body,
+      })) : suggestions;
+      matchesBox.replaceChildren();
+      const showMatch = (parent, version) => {
+        parent.append(element('small', version.match, 'recovery-note'));
+        recoveryPreview(parent, version);
+        const options = element('div', undefined, 'row');
+        parent.append(options);
+        offerEdit(options, parent, 'Edit this task…', version, version, true);
+      };
+      if (rows.length === 1) {
+        showMatch(matchesBox, rows[0]);
+        return;
+      }
+      const list = element('div', undefined, 'recovery-matches');
+      matchesBox.append(list);
+      const selected = element('div');
+      for (const version of rows) {
+        const { title } = recoveryTask(version);
+        const link = button(list, title, () => {
+          const expand = link.getAttribute('aria-expanded') === 'false';
+          for (const control of list.querySelectorAll(':scope > button')) {
+            control.setAttribute('aria-expanded', String(control === link && expand));
+          }
+          selected.remove();
+          selected.replaceChildren();
+          if (!expand) return;
+          link.after(selected);
+          showMatch(selected, version);
+        });
+        link.setAttribute('aria-expanded', 'false');
+      }
+      if (!rows.length) matchesBox.append(element('p', words.length ? 'No matching tasks.' : 'No suggested matches.'));
+    };
+    search.oninput = showMatches;
+    related.append(matchesBox, search);
+    related.addEventListener('toggle', () => { if (related.open && !matchesBox.childElementCount) showMatches(); });
+  }
+
+  const refresh = button(body, 'Review latest file', () => {
+    for (const c of local.state.conflicts) {
+      const latest = c.changes?.find((v) => v.op === change.op);
+      if (latest) { openRecovery(c, latest); return; }
+    }
+  });
+  status.after(refresh);
+  recovery = { base, conflict: conflict.conflict, original: change.op, keep, refresh, pending,
+    error: previous?.error };
+  updateRecovery();
+  if (!dialog.open) dialog.showModal();
+}
+
+function updateRecovery() {
+  if (!recovery || !local.state) return;
+  const { base, conflict, original, keep, refresh, pending } = recovery;
+  const open = local.state.conflicts.some((c) => c.changes?.some((v) => v.op === original));
+  if (!open) {
+    for (const key of Object.keys(recoveryDrafts)) {
+      if (key === original || key.startsWith(original + ':')) delete recoveryDrafts[key];
+    }
+    persistDrafts();
+    if ($('recovery').open) $('recovery').close();
+    recovery = undefined;
+    return;
+  }
+  const failed = pending && local.failed.find((f) => f.op.id === pending);
+  if (failed) { recovery.error = failed.error; recovery.pending = null; }
+  const stale = base !== local.state.rev || !local.state.conflicts.some((c) => c.conflict === conflict);
+  keep.disabled = stale || !!recovery.pending;
+  for (const control of $('recovery').querySelectorAll('[data-recovery-write]')) {
+    control.disabled = keep.disabled || !local.state.writes;
+  }
+  refresh.hidden = !stale;
+  $('recovery-status').textContent = recovery.pending ? 'Saving your decision…'
+    : stale ? 'The file changed. Review the latest version. Your draft is saved.' : recovery.error || '';
+}
+
 function renderBanners() {
+  updateRecovery();
   const wrap = $('banners');
   wrap.replaceChildren();
   const state = local.state;
@@ -1515,13 +1742,27 @@ function renderBanners() {
     b.append(summary);
     const row = element('div', undefined, 'row');
     const choice = (label, value) => button(row, label, () => act('resolve', null, { conflict: c.conflict, choice: value }, label));
-    if (c.type === 'overwritten') { choice('Reapply my changes', 'reapply'); choice('Keep the file', 'keep'); }
+    if (c.type === 'overwritten' && c.changes) {
+      const changes = element('ul', undefined, 'recovery-changes');
+      for (const change of c.changes) {
+        const entry = element('li');
+        const saved = change.last_seen || change.after || change.before;
+        entry.append(element('span', saved ? recoveryTask(saved).title : change.task || 'App change'));
+        button(entry, 'Review change', () => openRecovery(c, change));
+        changes.append(entry);
+      }
+      b.open = true;
+      b.append(changes);
+    } else if (c.type === 'overwritten') {
+      choice('Reapply my changes', 'reapply');
+      choice('Keep the file', 'keep');
+    }
     if (c.type === 'shrunk') { choice('Restore previous version', 'restore'); choice('The file is right', 'confirm'); }
     if (c.type === 'dropbox-copy') choice('I merged it: archive the copy', 'archive');
     if (c.type === 'result') choice('Dismiss (the result stays saved)', 'dismiss');
     if (c.url) row.append(reference('Open result', c.url));
-    if (c.tasks?.length) { const a = element('a', 'Show task', 'button-link'); a.href = `#/t/${c.tasks[0]}`; row.append(a); }
-    b.append(row);
+    if (!c.changes && c.tasks?.length) { const a = element('a', 'Show task', 'button-link'); a.href = `#/t/${c.tasks[0]}`; row.append(a); }
+    if (row.childElementCount) b.append(row);
     if (c.diff) { const pre = element('pre', c.diff); b.append(pre); }
     wrap.append(b);
   }

@@ -320,6 +320,66 @@ class Reconcile(Base):
         self.assertIn('#SKIP Not mine.', self.text())
         self.assertIn('[x] 11 Dec 2026. Update AI Builders.', self.text())
 
+    def test_overwrite_review_recovers_last_seen_task_after_restart(self):
+        base = '11 Dec 2026. Update AI Builders.'
+        original, applied = self.run_op('edit', 'Update AI Builders', base_text=base, text=base + ' https://example.org/story')
+        tid = applied['task']
+        self.external(lambda t: t.replace(base, '11 Dec 2026. Refresh innovation material.'))
+        self.store.refresh()
+        self.external(lambda t: ''.join(line for line in t.splitlines(keepends=True) if f'id:{tid}' not in line)
+                      .replace('Improve blur in lightwell', 'Review story https://example.org/story'))
+        self.store.refresh()
+        self.store = self.make()
+        state = self.store.state()
+        conflict = next(c for c in state['conflicts'] if c['type'] == 'overwritten')
+        change, = conflict['changes']
+        self.assertIn(base, change['before']['markdown'])
+        self.assertIn('https://example.org/story', change['after']['markdown'])
+        self.assertIn('Refresh innovation material.', change['last_seen']['markdown'])
+        candidate, = change['current']
+        self.assertIn('Review story', candidate['markdown'])
+        self.assertEqual(candidate['match'], 'Shared link')
+        review = dict(type='resolve', conflict=conflict['conflict'], original=original['id'], base=state['rev'])
+        retry = self.store.apply([{**review, 'id': 'retry-review', 'choice': 'reapply'}])[0]
+        self.assertEqual(retry['status'], 'conflict')
+        self.assertEqual(self.store.state()['conflicts'][0]['changes'][0]['after'], change['after'])
+        self.external(lambda t: t.replace('Review story', 'Review revised story'))
+        edit = {**review, 'choice': 'replace', 'line': candidate['line'], 'markdown': '- [>] Review revised story\n  - Bring notes.\n'}
+        stale = self.store.apply([{**edit, 'id': 'stale-review'}])[0]
+        self.assertEqual(stale['status'], 'conflict')
+        state = self.store.state()
+        invalid = self.store.apply([{**edit, 'id': 'invalid-review', 'base': state['rev'],
+                                     'markdown': '- [ ] One\n- [ ] Two\n'}])[0]
+        self.assertEqual(invalid['status'], 'conflict')
+        result = self.store.apply([{**edit, 'id': 'replace-review', 'base': state['rev']}])[0]
+        self.assertEqual(result['status'], 'applied')
+        self.assertIn('  - [>] Review revised story', self.text())
+        self.assertIn('    - Bring notes.', self.text())
+        self.assertFalse(self.make().state()['conflicts'])
+
+    def test_overwrite_review_restores_missing_task_and_keeps_other_change_open(self):
+        stale = self.text()
+        original, _ = self.run_op('state', 'Update AI Builders', to='x')
+        skipped, _ = self.run_op('skip', 'Manju', reason='Not mine')
+        self.external(lambda t: stale.replace('  - [ ] 11 Dec 2026. Update AI Builders.\n', ''))
+        state = self.store.state()
+        conflict, = state['conflicts']
+        change = next(c for c in conflict['changes'] if c['op'] == original['id'])
+        review = dict(type='resolve', conflict=conflict['conflict'], base=state['rev'])
+        result = self.store.apply([{**review, 'id': 'restore-reviewed', 'original': original['id'],
+                                    'choice': 'restore', 'markdown': change['after']['markdown']}])[0]
+        self.assertEqual(result['status'], 'applied')
+        item = self.ref('Update AI Builders')
+        self.assertEqual(self.store.doc.by_id(item['id'])[0].section, 'done')
+        remaining, = self.make().state()['conflicts']
+        self.assertEqual([c['op'] for c in remaining['changes']], [skipped['id']])
+        before = self.text()
+        result = self.store.apply([{**review, 'id': 'keep-reviewed', 'original': skipped['id'],
+                                    'choice': 'keep', 'base': self.store.rev}])[0]
+        self.assertEqual(result['status'], 'applied')
+        self.assertEqual(self.text(), before)
+        self.assertFalse(self.make().state()['conflicts'])
+
     def test_shrunk_file_pauses_writes(self):
         big = FIXTURE.replace('- Queue\n', '- Queue\n' + ''.join(f'  - [ ] task {n}\n' for n in range(60)), 1)
         self.external(lambda t: big)
