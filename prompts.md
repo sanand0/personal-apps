@@ -1,5 +1,26 @@
 # Prompts
 
+## Deferred reviews in swipe, 13 Dec 2026.
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort medium
+-->
+
+Introduce lightweight deferred reviews into my Swipe workflow. Read `~/Documents/chatgpt/Decision Learning Loop.md` and associated files for context.
+
+A deferred review records a trigger (date, meeting, task completion or observable event), a source reference, and a short explanation of what would be worth learning or deciding afterwards.
+
+Inspect `decision-queue.md`, `pending-actions.md`, `@todo.md` and the Swipe implementation. Reuse an existing storage mechanism if suitable; otherwise use a simple `~/Dropbox/Apps/swipe/deferred.md`.
+
+Update the prompts so agents can propose a few high-value deferred reviews and check them when generating decisions. Once a trigger occurs, inspect actual outcomes and generate a relevant, fresh question only if useful. Deduplicate, retire fulfilled or obsolete reviews, and avoid accumulating speculative reviews.
+
+Don't implement a scheduling service, notifications, new database or UI unless essential. Preserve my existing read-only approval workflow.
+
+Test with the upcoming VIA talk, synthetic survey research and film-music quiz as examples. Document the workflow and commit changes.
+
+<!-- claude --resume 1f582f45-ed06-4800-8120-ff643cb9fbb9 -->
+
 ## Improve UI, 13 Dec 2026
 
 <!--

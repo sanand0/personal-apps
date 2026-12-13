@@ -46,6 +46,7 @@ Every action is saved to IndexedDB before anything else and syncs in the backgro
 - `pending.jsonl` holds one card per line, in initial queue order.
 - `decisions-YYYY-MM.jsonl` holds server-ordered events, partitioned by the server’s UTC acceptance month.
 - `media/` holds optional raster images. Use a new filename for a new version if older cards should retain access to the old attachment.
+- `deferred.md` holds deferred reviews (below). The server ignores it.
 
 ```jsonl
 {"id":"wrap-001","category":"Writing","question":"Which year-end article first?","a":"Things that surprised me","b":"Decisions I changed my mind on","context":"Both drafts have three **source-checked** examples.","tags":["2026"],"sources":["https://example.org/draft"],"media":["draft.png"],"reveal":"Earlier notes favored the first opening."}
@@ -62,6 +63,17 @@ Each event has `id`, `device`, `op`, `seen` (the client's last server cursor), `
 Plutonium is the sole application writer. It verifies event IDs, flushes the journal before acknowledgment, and rebuilds the cursor from the log after a restart. Other devices and agents can read the log. Edits use IndexedDB first, then sync in sequence with an idempotent outbox. When devices disagree, the action with the latest `time` wins for the current choice and comment; the journal keeps every action and History shows the trail of changes. Targeted undo removes one of your own events, so the next-latest action shows again, without altering someone else’s event.
 
 To remove test decisions, delete complete lines from the corresponding monthly journal or empty the file. Leave existing sequence numbers as written. Edit on Plutonium when possible, use an atomic replacement, and avoid editing while a device is writing. Browser sync detects the changed journal prefix and rebuilds synchronized History from the retained rows. Queued edits without an acknowledgment still sync. An offline undo whose target has been deleted is recorded as a no-op.
+
+### Deferred reviews
+
+Some decisions can only be judged after something happens: a talk, a meeting, a finished task, the first time a tool is used. `~/Dropbox/Apps/swipe/deferred.md` lists a few of these. Each line has a trigger, what would be worth learning or deciding, where the evidence will be, a source and an Until date. It records *what to learn*, not the question, because by the time the event happens the question written in advance is usually stale. The file's header holds the rules agents follow.
+
+There is no scheduler, notification, schema field or UI. The two prompts that already read Swipe do the work, and both stay read-only: they return a block of `deferred.md` edits for you to paste, as they do for the deck and `@todo.md`.
+
+- [Decision Queue](https://www.s-anand.net/blog/prompts/decision-queue/) checks each open review when building a deck. Once the trigger has occurred and the evidence is in, it reads the actual outcome. Then it either writes a fresh card (tagged `deferred: ID`; tags are stored in the answer's snapshot but not shown) or closes the review without one when the outcome answers it. It waits while evidence is missing and retires reviews past Until. It may propose up to 3 new ones.
+- [Pending Actions](https://www.s-anand.net/blog/prompts/pending-actions/) closes reviews that a `deferred:` answer or later evidence fulfilled. It proposes a review instead of a TODO when a decision's value only shows after an event.
+
+Limits keep the list from accumulating: at most 10 open, Until at most 60 days out, a trigger checkable from files, calendar or logs, and nothing an agent could check itself or a TODO already covers. Closed lines stay for 60 days so the same review isn't proposed twice. Keep a review out of `@todo.md`, because there `On DATE` sends a push and the line adds to the TODO list.
 
 With a bad deck or a Dropbox conflicted copy, Swipe serves its last validated deck and shows a warning. Resolve a conflict by merging both versions in a text editor. The server stops accepting decisions if it finds a decision journal conflict or a complete corrupt record. It quarantines an incomplete final record in the newest journal to a `*.partial` file. A complete final JSON object can be saved without a trailing newline. Preserve evidence before repairing a corrupt journal. Browsers may evict offline copies.
 
