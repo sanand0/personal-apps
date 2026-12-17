@@ -1517,6 +1517,89 @@ function recoveryPreview(parent, version) {
   parent.append(preview);
 }
 
+// A change an external save undid, shown as two versions side by side: the state, the place and every word that
+// differs are marked, so "done in one, open in the other" is visible at a glance.
+const STATE_WORDS = { x: 'done', '>': 'started', '.': 'partly done', ' ': 'open' };
+const STATE_MARKS = { done: '☑', started: '▶', 'partly done': '◐', open: '☐', skipped: '⊘' };
+
+function versionState(version) {
+  const m = version?.markdown?.match(/^\s*-\s+\[([ x.>])\]\s+(#(?:SKIP|DROP)\b)?/i);
+  return !m ? '' : m[2] ? 'skipped' : STATE_WORDS[m[1]];
+}
+
+function versionPlace(version) {
+  if (!version) return '';
+  if (version.section === 'done') return `Done · ${version.group}`;
+  return [version.group || version.section, version.month].filter(Boolean).join(' · ');
+}
+
+function differenceSummary(app, file) {
+  if (!file) return 'Missing from the file now.';
+  if (!app) return 'The app change removed it.';
+  const a = recoveryTask(app), f = recoveryTask(file);
+  const appBits = [], fileBits = [];
+  if (versionState(app) !== versionState(file)) { appBits.push(versionState(app)); fileBits.push(versionState(file)); }
+  if (versionPlace(app) !== versionPlace(file)) { appBits.push(versionPlace(app)); fileBits.push(versionPlace(file)); }
+  if (a.title.replace(/^#(SKIP|DROP)\b.*?\.\s*/i, '') !== f.title.replace(/^#(SKIP|DROP)\b.*?\.\s*/i, '')) fileBits.push('wording differs');
+  if (a.body.trim() !== f.body.trim()) fileBits.push('details differ');
+  if (!fileBits.length) return 'Same in both.';
+  return (appBits.length ? `In the app: ${appBits.join(', ')}. ` : '') + `In the file: ${fileBits.join(', ')}.`;
+}
+
+function keptTokens(a, b) {
+  const n = a.length, m = b.length;
+  if (n * m > 250000) return [new Set(), new Set()];
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const keepA = new Set(), keepB = new Set();
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (a[i] === b[j]) { keepA.add(i++); keepB.add(j++); } else if (dp[i + 1][j] >= dp[i][j + 1]) i++; else j++;
+  }
+  return [keepA, keepB];
+}
+
+function marked(parent, tokens, kept, other) {
+  tokens.forEach((token, i) => parent.append(!other || kept.has(i) || !token.trim() ? token : element('mark', token)));
+}
+
+function versionCard(label, version, other, missing) {
+  const card = element('section', undefined, 'version-card');
+  card.append(element('h3', label));
+  if (!version) { card.append(element('p', missing, 'recovery-note')); return card; }
+  const state = versionState(version), place = versionPlace(version);
+  const chips = element('div', undefined, 'version-chips');
+  const stateChip = element(other && state !== versionState(other) ? 'mark' : 'span', `${STATE_MARKS[state] || ''} ${state}`.trim(), 'chip');
+  const placeChip = element(other && place !== versionPlace(other) ? 'mark' : 'span', place, 'chip');
+  chips.append(stateChip, placeChip);
+  const mine = recoveryTask(version), theirs = other ? recoveryTask(other) : null;
+  const words = mine.title.split(/(\s+)/), otherWords = theirs ? theirs.title.split(/(\s+)/) : [];
+  const title = element('p', undefined, 'version-title');
+  marked(title, words, keptTokens(words, otherWords)[0], theirs);
+  card.append(chips, title);
+  if (mine.body.trim()) {
+    const lines = mine.body.split('\n'), otherLines = theirs ? theirs.body.split('\n') : [];
+    const kept = keptTokens(lines, otherLines)[0];
+    const body = element('div', undefined, 'version-body');
+    lines.forEach((line, i) => body.append(element(theirs && !kept.has(i) && line.trim() ? 'mark' : 'div', line || ' ')));
+    card.append(body);
+  }
+  return card;
+}
+
+function compareVersions(app, file, labels = ['Your app change', 'In the file now']) {
+  const wrap = element('div', undefined, 'version-compare');
+  wrap.append(versionCard(labels[0], app, file, 'The app change removed it.'), versionCard(labels[1], file, app, 'Not in the file.'));
+  return wrap;
+}
+
+function resolveChange(conflict, change, choice) {
+  const extra = choice === 'restore' ? { markdown: (change.after || change.last_seen).markdown } : {};
+  act('resolve', null, { conflict: conflict.conflict, original: change.op, base: local.state.rev, choice, ...extra },
+    change.recommend?.label);
+}
+
+const AUTOS_SEEN = 'todo-autos-seen';
+
 function recoveryDisclosure(parent, title) {
   const details = element('details', undefined, 'recovery-disclosure');
   details.name = 'recovery-options';
@@ -1535,13 +1618,11 @@ function openRecovery(conflict, change) {
   const latest = current || saved;
   const actions = element('div', undefined, 'row recovery-actions');
   const status = $('recovery-status');
-  const message = element('p', current ? 'This task is still in the file.'
-    : sameId.length ? 'More than one task uses the original ID.'
-      : saved ? 'This task is missing from the file. Here’s the last saved version.'
-        : 'The original task text is unavailable.');
-  const preview = element('div');
+  const rec = change.recommend || { choice: 'keep', label: 'Keep the file' };
+  const message = element('p', sameId.length > 1 ? 'More than one task uses the original ID.'
+    : !saved ? 'The original task text is unavailable.' : `Suggested: ${rec.label}. ${rec.why || ''}`);
+  const preview = compareVersions(change.after || saved, change.file || current);
   body.replaceChildren(status, message, preview, actions);
-  if (latest) recoveryPreview(preview, latest);
 
   const previous = local.failed.findLast((f) => f.op.original === change.op);
   const pending = local.outbox.find((op) => op.original === change.op)?.id
@@ -1556,7 +1637,11 @@ function openRecovery(conflict, change) {
     recovery.error = '';
     updateRecovery();
   };
-  const keep = button(actions, 'Keep the file', () => decide('keep'));
+  const primary = button(actions, rec.label, () => decide(rec.choice, rec.choice === 'restore'
+    ? { markdown: (change.after || saved).markdown } : {}), 'primary');
+  primary.dataset.recoveryWrite = '';
+  const keep = rec.choice === 'keep' ? primary : button(actions, 'Keep the file', () => decide('keep'));
+  if (rec.choice === 'keep' && change.action && (change.file || current)) writeButton(actions, 'Apply my change again', () => decide('reapply'));
   let editing;
   const editHere = (host, source, destination, trigger, related = false) => {
     editing?.remove();
@@ -1746,9 +1831,16 @@ function renderBanners() {
       const changes = element('ul', undefined, 'recovery-changes');
       for (const change of c.changes) {
         const entry = element('li');
-        const saved = change.last_seen || change.after || change.before;
-        entry.append(element('span', saved ? recoveryTask(saved).title : change.task || 'App change'));
-        button(entry, 'Review change', () => openRecovery(c, change));
+        const shown = change.file || change.after || change.last_seen || change.before;
+        entry.append(element('b', shown ? recoveryTask(shown).title : change.task || 'App change'),
+          element('div', differenceSummary(change.after, change.file), 'recovery-note'));
+        const actions = element('div', undefined, 'row');
+        if (change.recommend) {
+          button(actions, change.recommend.label, () => resolveChange(c, change, change.recommend.choice), 'primary')
+            .disabled = !state.writes || local.outbox.some((op) => op.original === change.op);
+        }
+        button(actions, 'Compare', () => openRecovery(c, change));
+        entry.append(actions);
         changes.append(entry);
       }
       b.open = true;
@@ -1764,6 +1856,36 @@ function renderBanners() {
     if (!c.changes && c.tasks?.length) { const a = element('a', 'Show task', 'button-link'); a.href = `#/t/${c.tasks[0]}`; row.append(a); }
     if (row.childElementCount) b.append(row);
     if (c.diff) { const pre = element('pre', c.diff); b.append(pre); }
+    wrap.append(b);
+  }
+  const seen = Number(localStorage.getItem(AUTOS_SEEN) || 0);
+  const autos = (state.autos || []).filter((a) => a.seq > seen);
+  if (autos.length) {
+    const b = element('details', undefined, 'banner info');
+    const summary = element('summary');
+    summary.append(element('strong', 'Sorted out. '), autos.length === 1 ? 'An external save undid an app change; the app settled it.'
+      : `External saves undid ${autos.length} app changes; the app settled them.`);
+    const list = element('ul', undefined, 'recovery-changes');
+    for (const a of autos) {
+      const entry = element('li');
+      entry.append(element('b', recoveryTask(a.file || a.app).title), element('div', a.summary, 'recovery-note'));
+      const actions = element('div', undefined, 'row');
+      const holder = element('div');
+      const toggle = button(actions, 'Differences', () => {
+        const show = !holder.childElementCount;
+        holder.replaceChildren(...(show ? [compareVersions(a.app, a.file, ['App change', a.choice === 'keep' ? 'File (kept)' : 'File had (older copy)'])] : []));
+        toggle.setAttribute('aria-expanded', String(show));
+      });
+      toggle.setAttribute('aria-expanded', 'false');
+      const link = element('a', 'Show task', 'button-link');
+      link.href = `#/t/${a.task}`;
+      actions.append(link);
+      entry.append(actions, holder);
+      list.append(entry);
+    }
+    const row = element('div', undefined, 'row');
+    button(row, 'Dismiss', () => { localStorage.setItem(AUTOS_SEEN, String(Math.max(...autos.map((a) => a.seq)))); renderBanners(); });
+    b.append(summary, list, row);
     wrap.append(b);
   }
   const failed = local.failed.filter((f) => !f.dismissed).slice(-3);

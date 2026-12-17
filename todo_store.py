@@ -110,8 +110,9 @@ class TodoStore:
         self.habits = {}         # (habit, date) -> row
         self.suggestions = {}    # suggestion task id -> row
         self.cards = {}          # swipe card id -> row
-        self.prefs = {'discreet': True, 'reminders': True, 'deadlines': True, 'agents': True, 'remind_at': '08:00'}
+        self.prefs = {'discreet': False, 'reminders': True, 'deadlines': True, 'agents': True, 'remind_at': '08:00'}
         self.watch = []          # acknowledged effects still being checked
+        self.autos = []          # changes an external save undid that the server resolved on its own
         self.listeners = []
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / 'snapshots').mkdir(exist_ok=True)
@@ -183,6 +184,12 @@ class TodoStore:
             if row.get('status') in ('done', 'partial', 'blocked', 'failed', 'review', 'handoff') and \
                     self.claims.get(row.get('task'), {}).get('run') == row['run']:
                 self.claims.pop(row['task'], None)
+            if row.get('task'):
+                self.history.setdefault(row['task'], []).append(row)
+        elif kind == 'auto':
+            self.autos.append(row)
+            self.noticed_ops.add(row['op'])
+            self.autos = self.autos[-100:]
             if row.get('task'):
                 self.history.setdefault(row['task'], []).append(row)
         elif kind == 'notify':
@@ -946,7 +953,8 @@ class TodoStore:
     # ------------------------------------------------------------ reconciliation
 
     def check_watch(self):
-        """An external save may have undone an acknowledged operation. Surface it; never reapply silently."""
+        """An external save may have undone an acknowledged operation. Settle the clear cases visibly (auto_verdict); raise
+        a notice for the rest."""
         doc = self.doc
         cutoff = now().timestamp() - WATCH_SECONDS
         keep, lost = [], []
@@ -983,6 +991,7 @@ class TodoStore:
             if not ok:
                 lost.append(w)
         self.watch = keep
+        lost = [w for w in lost if not self.auto_resolve(w)]
         if lost:
             # One open notice at a time: a newer overwrite absorbs earlier unresolved ones.
             older = [c for c in self.conflicts.values() if c.get('type') == 'overwritten']
@@ -996,6 +1005,59 @@ class TodoStore:
                               'ops': ops, 'tasks': tasks,
                               'message': f'An external save undid {len(ops)} change(s) made in the app. Reapply them, '
                                          'or keep the file as it is.'}])
+
+    def watched_item(self, w):
+        """The task a watched change applied to, as the file has it now: by ID, else by its earlier text."""
+        found = self.doc.by_id(w['task'])
+        if len(found) == 1:
+            return found[0]
+        if found:
+            return None
+        fps = {fp_of_markdown((w.get(k) or {}).get('markdown')) for k in ('before', 'after')} - {None}
+        same = [i for i in self.doc.items if i.fp in fps and i.id in (None, w['task'])]
+        return same[0] if len(same) == 1 else None
+
+    def auto_verdict(self, w):
+        """How a change undone by an external save resolves on its own, or None when it needs a person.
+        reapply: the file has the task exactly as it was before the app change (a stale editor buffer).
+        keep: the file has the task done or skipped and the app change had not (someone finished it since)."""
+        row = self.ops.get(w['op'])
+        before, after = w.get('before'), w.get('after')
+        if not row or len(row.get('effects', [])) != 1 or row['op'].get('type') in ('delete', 'undo') or not after:
+            return None, '', None
+        item = self.watched_item(w)
+        if item is None:
+            return None, '', None
+        now_md = item.markdown(self.doc.lines)
+        if before and md.strip_id(now_md).rstrip() == md.strip_id(before['markdown']).rstrip() and \
+                (item.section, item.group, item.month) == (before['section'], before['group'], before['month']):
+            if row.get('who') == 'reapply':
+                return None, '', None  # applied again once already and undone again: someone may mean it
+            return 'reapply', 'The file had an older copy of this task, so the app change was applied again.', item
+        if progress(now_md) == 3 and progress(after['markdown']) < 3:
+            return 'keep', f'The file has this task {state_word(now_md)}, which is newer than the app change ' \
+                           f'({state_word(after["markdown"])}), so the file was kept.', item
+        return None, '', None
+
+    def auto_resolve(self, w):
+        """Settle a change an external save undid when the answer is clear. True if settled."""
+        verdict, why, item = self.auto_verdict(w)
+        if not verdict:
+            return False
+        file_version = {**self.place(self.doc, item), 'line': item.start + 1}
+        if verdict == 'reapply':
+            row = self.ops[w['op']]
+            again = {**row['op'], 'id': f"{w['op']}-a{digest(self.rev)[:4]}"}
+            try:
+                result = self.apply_one(again, row.get('device', ''), 'reapply')
+            except ReadOnly:
+                return False
+            if result['status'] not in ('applied', 'noop'):
+                return False
+        self.append([{'kind': 'auto', 'op': w['op'], 'task': w['task'], 'choice': verdict, 'summary': why,
+                      'action': self.ops[w['op']]['op'].get('type'), 'app': w.get('after'), 'file': file_version,
+                      'rev': self.rev}])
+        return True
 
     def review_overwrite(self, conflict, op):
         """Apply one reviewed change against exactly the file the user compared."""
@@ -1119,6 +1181,9 @@ class TodoStore:
             return {'rev': self.rev, 'version': f'{self.rev}:{self.seq}', 'writes': self.writes and not self.readonly,
                     'readonly': self.readonly, 'settling': not self.settled(),
                     'items': items, 'conflicts': [self.conflict_json(c) for c in self.conflicts.values()],
+                    'autos': [{k: a.get(k) for k in ('seq', 'time', 'op', 'task', 'choice', 'summary', 'action', 'app', 'file')}
+                              for a in self.autos[-20:][::-1]
+                              if now().timestamp() - dt.datetime.fromisoformat(a['time']).timestamp() < WATCH_SECONDS],
                     'today': today.isoformat(), 'now': iso(), 'prefs': self.prefs, 'revert_seconds': REVERT_SECONDS,
                     'agents': self.agents, 'habits': self.habit_state(today), 'lists': self.list_state(),
                     'notifications': self.notifications[-50:][::-1], 'runs': self.recent_runs()}
@@ -1173,9 +1238,28 @@ class TodoStore:
             current.append({**self.place(self.doc, item), 'line': item.start + 1, 'id': item.id, 'match': match})
         previous_retry = next((r.get('error') for r in reversed(self.history.get(tid, []))
                                if r.get('who') == 'reapply' and r['op']['id'].startswith(oid + '-r')), None)
+        same = [v for v in current if v['match'] == 'Same task ID'] or [v for v in current if v['match'] == 'Same task text']
+        file_version = same[0] if len(same) == 1 else None
         return {'op': oid, 'task': tid, 'action': row.get('op', {}).get('type'), 'time': row.get('time'),
-                'before': before, 'after': after, 'last_seen': last, 'current': current,
+                'before': before, 'after': after, 'last_seen': last, 'current': current, 'file': file_version,
+                'recommend': self.recommend(row, after, file_version),
                 'retry_error': previous_retry, 'manual': len(effects) == 1}
+
+    def recommend(self, row, after, file_version):
+        """The one choice the app suggests for a change it could not settle on its own."""
+        op = row.get('op', {})
+        if file_version is None:
+            if after and len(row.get('effects', [])) == 1 and op.get('type') != 'delete':
+                return {'choice': 'restore', 'label': 'Put it back', 'why': 'The task is missing from the file.'}
+            return {'choice': 'keep', 'label': 'Keep the file', 'why': 'The task is missing from the file.'}
+        try:
+            lines, effects, _ = self.compute(self.doc, op)
+        except (Conflict, ValueError, TypeError, KeyError):
+            lines, effects = self.doc.lines, []
+        if effects and lines != self.doc.lines:
+            return {'choice': 'reapply', 'label': action_label(op),
+                    'why': 'The file has the task, and your change still applies to it.'}
+        return {'choice': 'keep', 'label': 'Keep the file', 'why': 'The file already has what your change did.'}
 
     def recent_runs(self):
         return sorted(self.runs.values(), key=lambda r: -r.get('seq', 0))[:40]
@@ -1555,7 +1639,7 @@ class TodoStore:
                     # Remind at the time, and catch up within two days if the server was down; never older.
                     if when <= at < when + dt.timedelta(days=2):
                         row = self.notify(f'remind:{item.fp if not item.id else item.id}:{on}{item.meta.get("at", "")}',
-                                          'Reminder', text, f'#/t/{key}', 'reminder', key, text)
+                                          headline(text), 'Reminder', f'#/t/{key}', 'reminder', key, text)
                         if row:
                             new.append(row)
                 by = item.meta.get('by')
@@ -1571,14 +1655,49 @@ class TodoStore:
                         stage = 'missed'
                     if stage:
                         label = {'tomorrow': 'Due tomorrow', 'today': 'Due today', 'missed': 'Missed yesterday'}[stage]
-                        row = self.notify(f'due:{item.id or item.fp}:{by}:{stage}', label, text, f'#/t/{key}',
-                                          'deadline', key, text)
+                        row = self.notify(f'due:{item.id or item.fp}:{by}:{stage}', headline(text), label,
+                                          f'#/t/{key}', 'deadline', key, text)
                         if row:
                             new.append(row)
         return new
 
 
 # ---------------------------------------------------------------- helpers
+
+LEAD_RE = re.compile(r'^(?:P[0-3]: )?(?:(?:By|On) ' + md.DATE + r'(?:,? (?:at )?' + md.TIME + r')?[.?]\s*|' + md.DATE + r'\.\s*)?', re.I)
+
+
+def headline(text, limit=110):
+    """A task as a notification title: its words first, without the priority and date the body already gives."""
+    words = LEAD_RE.sub('', md.strip_id(text)).strip() or md.strip_id(text).strip()
+    return words if len(words) <= limit else words[:limit - 1].rstrip() + '…'
+
+
+def progress(markdown):
+    """0 open, 1 started, 2 partly done, 3 done or skipped."""
+    m = md.ITEM_RE.match(md.split_lines(markdown)[0]) if markdown else None
+    if not m:
+        return 0
+    return 3 if m[2] == 'x' or md.SKIP_RE.match(m[3]) else {'>': 1, '.': 2}.get(m[2], 0)
+
+
+def state_word(markdown):
+    m = md.ITEM_RE.match(md.split_lines(markdown)[0]) if markdown else None
+    if m and md.SKIP_RE.match(m[3]):
+        return 'skipped'
+    return {'x': 'done', '>': 'started', '.': 'partly done'}.get(m[2] if m else None, 'open')
+
+
+def action_label(op):
+    kind = op.get('type')
+    if kind == 'state':
+        return {'x': 'Mark done again', '>': 'Mark started again', '.': 'Mark partly done again',
+                ' ': 'Reopen it again'}.get(op.get('to'), 'Apply my change again')
+    return {'skip': 'Skip it again', 'unskip': 'Unskip it again', 'move': 'Move it again', 'edit': 'Apply my edit again',
+            'due': 'Set the date again', 'schedule': 'Set the reminder again', 'deadline': 'Set the deadline again',
+            'priority': 'Set the priority again', 'mention': 'Apply the mention again',
+            'delete': 'Delete it again'}.get(kind, 'Apply my change again')
+
 
 def urgency(item, today):
     meta = item.meta

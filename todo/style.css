@@ -222,8 +222,16 @@ h2.section a, h2.section button { min-height: 0; padding: 0 .2rem; margin-block:
 details.banner summary { cursor: pointer; }
 details.banner:not([open]) summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .recovery-changes { list-style: none; padding: 0; margin: .5rem 0 0; }
-.recovery-changes li { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; margin: .3rem 0; }
-.recovery-changes span { flex: 1 1 20rem; overflow-wrap: anywhere; }
+.recovery-changes li { margin: .55rem 0; overflow-wrap: anywhere; }
+.recovery-changes .recovery-note { font-size: .82rem; }
+.version-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .5rem; margin: .5rem 0; }
+.version-card { border: 1px solid var(--line); border-radius: .65rem; padding: .45rem .65rem; background: var(--bg); overflow-wrap: anywhere; }
+.version-card h3 { margin: 0 0 .3rem; font-size: .75rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.version-chips { display: flex; flex-wrap: wrap; gap: .3rem; font-size: .8rem; }
+.version-chips .chip { padding: .05rem .45rem; border: 1px solid var(--rule); border-radius: 1rem; }
+.version-title { margin: .35rem 0 0; }
+.version-body { margin-top: .3rem; font: .78rem/1.45 var(--mono); white-space: pre-wrap; color: var(--muted); }
+.version-body mark { display: block; color: var(--ink); }
 #recovery { width: min(35rem, calc(100vw - 1rem)); }
 #recovery p { margin: .55rem 0; }
 #recovery .row { display: flex; flex-wrap: wrap; gap: .4rem; margin: .45rem 0; }
@@ -234,7 +242,7 @@ details.banner:not([open]) summary { white-space: nowrap; overflow: hidden; text
 #recovery :is(textarea, pre) { font: .82rem/1.45 var(--mono); }
 #recovery pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #recovery textarea { resize: vertical; }
-#recovery .primary { background: var(--accent); color: var(--bg); font-weight: 700; }
+.banner .primary, #recovery .primary { background: var(--accent); color: var(--bg); font-weight: 700; }
 #recovery-status:empty { display: none; }
 .recovery-preview { overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: .65rem; padding: .5rem .7rem; background: var(--bg); }
 .recovery-preview small, .recovery-note { color: var(--muted); }

@@ -306,19 +306,49 @@ class Reconcile(Base):
         self.assertIn('Ideation meeting', self.text())
         self.assertIn('    - Ask JK.', self.text())
 
-    def test_stale_external_save_is_detected_not_silently_lost(self):
+    def test_stale_external_save_is_reapplied_once_and_shown(self):
         stale = self.text()
         self.run_op('state', 'Update AI Builders', to='x')
         self.run_op('skip', 'Manju', reason='Not mine')
         self.external(lambda t: stale)  # an old editor buffer saved over the app's changes
         self.store.refresh()
-        conflicts = [c for c in self.store.conflicts.values() if c['type'] == 'overwritten']
-        self.assertEqual(len(conflicts), 1)
-        self.assertEqual(len(conflicts[0]['ops']), 2)
-        res = self.store.apply([{'id': 'r1', 'type': 'resolve', 'conflict': conflicts[0]['conflict'], 'choice': 'reapply'}])[0]
-        self.assertEqual(res['status'], 'applied')
+        self.assertFalse(self.store.conflicts)
         self.assertIn('#SKIP Not mine.', self.text())
         self.assertIn('[x] 11 Dec 2026. Update AI Builders.', self.text())
+        autos = self.make().state()['autos']
+        self.assertEqual([a['choice'] for a in autos], ['reapply', 'reapply'])
+        self.assertIn('- [ ] 11 Dec 2026. Update AI Builders.', autos[-1]['file']['markdown'])
+        self.assertIn('[x]', autos[-1]['app']['markdown'])
+        # Undone a second time: someone may mean it, so a person decides.
+        self.external(lambda t: stale)
+        self.store.refresh()
+        conflict, = [c for c in self.store.state()['conflicts'] if c['type'] == 'overwritten']
+        self.assertEqual(len(conflict['changes']), 2)
+        self.assertEqual({c['recommend']['choice'] for c in conflict['changes']}, {'reapply'})
+        res = self.store.apply([{'id': 'r1', 'type': 'resolve', 'conflict': conflict['conflict'], 'choice': 'reapply'}])[0]
+        self.assertEqual(res['status'], 'applied')
+        self.assertIn('#SKIP Not mine.', self.text())
+
+    def test_task_finished_in_the_file_keeps_the_file(self):
+        self.run_op('state', 'Update AI Builders', to='>')
+        finished = lambda t: t.replace('- [>] 11 Dec 2026. Update AI Builders.', '- [x] 11 Dec 2026. Update AI Builders.')
+        self.external(lambda t: finished(t).replace('Update AI Builders. <!--', 'Update AI Builders. #RESULT Sent <!--'))
+        before = self.text()
+        self.store.refresh()
+        self.assertFalse(self.store.conflicts)
+        self.assertEqual(self.text(), before)
+        auto, = self.store.state()['autos']
+        self.assertEqual(auto['choice'], 'keep')
+        self.assertIn('done', auto['summary'])
+
+    def test_other_overwrites_recommend_one_choice(self):
+        self.run_op('state', 'Update AI Builders', to='x')
+        self.external(lambda t: t.replace('- [x] 11 Dec 2026. Update AI Builders.', '- [ ] 11 Dec 2026. Update AI Builders today.'))
+        self.store.refresh()
+        change, = self.store.state()['conflicts'][0]['changes']
+        self.assertEqual(change['recommend'], {'choice': 'reapply', 'label': 'Mark done again',
+                                               'why': 'The file has the task, and your change still applies to it.'})
+        self.assertIn('Update AI Builders today.', change['file']['markdown'])
 
     def test_overwrite_review_recovers_last_seen_task_after_restart(self):
         base = '11 Dec 2026. Update AI Builders.'
@@ -360,24 +390,20 @@ class Reconcile(Base):
     def test_overwrite_review_restores_missing_task_and_keeps_other_change_open(self):
         stale = self.text()
         original, _ = self.run_op('state', 'Update AI Builders', to='x')
-        skipped, _ = self.run_op('skip', 'Manju', reason='Not mine')
+        self.run_op('skip', 'Manju', reason='Not mine')
         self.external(lambda t: stale.replace('  - [ ] 11 Dec 2026. Update AI Builders.\n', ''))
         state = self.store.state()
         conflict, = state['conflicts']
-        change = next(c for c in conflict['changes'] if c['op'] == original['id'])
+        change, = conflict['changes']
+        self.assertEqual(change['op'], original['id'])
+        self.assertEqual(change['recommend']['choice'], 'restore')
         review = dict(type='resolve', conflict=conflict['conflict'], base=state['rev'])
         result = self.store.apply([{**review, 'id': 'restore-reviewed', 'original': original['id'],
                                     'choice': 'restore', 'markdown': change['after']['markdown']}])[0]
         self.assertEqual(result['status'], 'applied')
         item = self.ref('Update AI Builders')
         self.assertEqual(self.store.doc.by_id(item['id'])[0].section, 'done')
-        remaining, = self.make().state()['conflicts']
-        self.assertEqual([c['op'] for c in remaining['changes']], [skipped['id']])
-        before = self.text()
-        result = self.store.apply([{**review, 'id': 'keep-reviewed', 'original': skipped['id'],
-                                    'choice': 'keep', 'base': self.store.rev}])[0]
-        self.assertEqual(result['status'], 'applied')
-        self.assertEqual(self.text(), before)
+        self.assertIn('#SKIP Not mine.', self.text())  # the stale revert of the skip was reapplied on its own
         self.assertFalse(self.make().state()['conflicts'])
 
     def test_shrunk_file_pauses_writes(self):
@@ -432,10 +458,10 @@ class Robustness(Base):
         with mock.patch('todo_store.SETTLE_SECONDS', 0.4):
             self.external(lambda t: stale)
             self.store.refresh()
-            self.assertFalse([c for c in self.store.conflicts.values() if c['type'] == 'overwritten'])
+            self.assertNotIn('[x] 11 Dec 2026. Update AI Builders.', self.text())
             time.sleep(0.5)
             self.store.refresh()
-            self.assertTrue([c for c in self.store.conflicts.values() if c['type'] == 'overwritten'])
+            self.assertIn('[x] 11 Dec 2026. Update AI Builders.', self.text())  # reapplied only once settled
 
     def test_half_saved_states_raise_nothing(self):
         self.run_op('state', 'Update AI Builders', to='x')
@@ -670,7 +696,10 @@ class Notifications(Base):
     def test_deadline_escalation_is_bounded(self):
         at = dt.datetime(2026, 12, 11, 9, 30, tzinfo=TODAY.tzinfo)
         rows = self.store.due_notifications(at)
-        self.assertEqual([(n['type'], n['title']) for n in rows], [('deadline', 'Due today')])  # P0 only; P2? skipped
+        # P0 only; P2? skipped. The title is the task itself, without the priority and date the body gives.
+        self.assertEqual([(n['type'], n['title'], n['body']) for n in rows],
+                         [('deadline', '@Codex Investigate GA6 503 error.', 'Due today')])
+        self.assertEqual(todo_store.headline('P1: On 21 Dec 2026 09:30. Call Ravi <!-- id:abcd12 -->'), 'Call Ravi')
 
 
 if __name__ == '__main__':

@@ -1,5 +1,23 @@
 # Prompts
 
+## TODO improvements, 17 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort medium
+-->
+
+Updates to the TODO apps:
+
+- It pops up a notification saying "A deadline requires attention". A more useful message begins with the TODO itself.
+- When there's a conflict, and the only difference is that the conflict is marked as done in one version, the difference isn't evident. In fact, the current interface isn't as simple and clear as it could be. Basically, I want it ideally auto-resolved by the app itself as much as possible, with a recommended option that I can just accept (which I think is kind of happening) but also the option of seeing the difference(s). What's the most intuitive way of getting this done?
+
+---
+
+Clean up unnecessary files, config, code, etc. Deploy, commit (including prompts.md) and push.
+
+<!-- claude --resume ec2d8657-2f90-44ea-9f36-1b74853b5bea -->
+
 ## Handle conflicts better, 13 Dec 2026
 
 <!--
