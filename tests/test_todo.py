@@ -103,6 +103,18 @@ class Base(unittest.TestCase):
 
 
 class Parsing(unittest.TestCase):
+    def test_parses_share_no_mutable_state(self):
+        # meta_of and fingerprint are cached by text: changing one parse must never leak into the next
+        text = '## Dec 2026 Queue\n- Queue\n  - [ ] P1: By 14 Dec 2026? @Codex #Script Do it <!-- id:k3m9qa -->\n'
+        a = md.parse(text)
+        a.lines[0] = 'changed\n'
+        a.items[0].meta['tags'].append('Leak')
+        a.items[0].meta['priority'] = 3
+        b = md.parse(text)
+        self.assertIsNot(a, b)
+        self.assertEqual(b.lines[0], '## Dec 2026 Queue\n')
+        self.assertEqual((b.items[0].meta['tags'], b.items[0].meta['priority']), (['Script'], 1))
+
     def test_real_files_round_trip_byte_identically(self):
         for path in [REAL, REAL.parent / 'archive/todo-archive.md', REAL.parent / 'weekly-tasks.md']:
             if path.exists():

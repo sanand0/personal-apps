@@ -17,6 +17,7 @@ import datetime as dt
 import hashlib
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 MONTH_NUM = {name: i + 1 for i, name in enumerate(MONTHS)}
@@ -25,7 +26,9 @@ DATE_RE = re.compile(DATE)
 TIME = r'(\d{1,2}(?::\d{2})?\s?(?:am|pm)|\d{1,2}:\d{2})'
 HEADING_RE = re.compile(r'^(#{1,6}) +(.*?)\s*$')
 MONTH_HEADING_RE = re.compile(r'^## (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4})( Queue)?\s*$')
-ITEM_RE = re.compile(r'^( *)- (?:\[([ x.>])\] )?(.*?)(\r?\n)?$', re.S)
+# Same matches as r'^( *)- (?:\[([ x.>])\] )?(.*?)(\r?\n)?$' with re.S (fuzzed: groups and end), ~5x faster:
+# the lazy .*? retried the line end at every character, and every parse runs this on every line.
+ITEM_RE = re.compile(r'^( *)- (?:\[([ x.>])\] )?((?:[^\r\n]+|\r(?!\n\n?\Z)|\n(?!\n?\Z))*)(\r?\n)?(?=\n?\Z)')
 GROUP_DATE_RE = re.compile(r'^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?' + DATE + r'\.?\s*$')
 ID_RE = re.compile(r'\s*<!-- id:([a-z0-9]{4,16}) -->')
 ON_RE = re.compile(r'\bOn ' + DATE + r'(?:,? (?:at )?' + TIME + r')?', re.I)
@@ -75,6 +78,7 @@ def strip_id(text):
     return ID_RE.sub('', text)
 
 
+@lru_cache(maxsize=16384)
 def fingerprint(text):
     """Identity of an un-IDed item: its first line without status, ID comment or spacing."""
     norm = ' '.join(strip_id(text).split())
@@ -144,6 +148,12 @@ def indent_of(line):
 
 def meta_of(text, body_text=''):
     """Dates, priority, tags and outcome from an item's text. Only the first line carries dates and priority."""
+    # Every write re-parses the whole file, yet almost every item is unchanged: cache by text, hand out copies.
+    return {k: list(v) if isinstance(v, list) else v for k, v in _meta_of(text, body_text).items()}
+
+
+@lru_cache(maxsize=16384)
+def _meta_of(text, body_text):
     plain = strip_id(text)
     meta = {}
     rest = plain
@@ -192,6 +202,7 @@ def parse(text):
     month, queue_heading = '', False
     group = None
     i, n = 0, len(lines)
+    indent = [len(line) - len(line.lstrip(' ')) for line in lines]  # once per line, not per look
 
     def close_group(at):
         if group is not None:
@@ -211,10 +222,10 @@ def parse(text):
             i += 1
             continue
         m = ITEM_RE.match(line)
-        if m and indent_of(line) == 0 and m[2] is not None:
+        if m and indent[i] == 0 and m[2] is not None:
             close_group(i)
             group = None
-        if m and indent_of(line) == 0 and m[2] is None:
+        if m and indent[i] == 0 and m[2] is None:
             close_group(i)
             label = m[3].strip()
             kind = 'other'
@@ -231,11 +242,11 @@ def parse(text):
             j = i
             while j < n and not lines[j].strip():
                 j += 1
-            if j < n and indent_of(lines[j]) > 0 and ITEM_RE.match(lines[j]):
-                group.child_indent = indent_of(lines[j])
+            if j < n and indent[j] > 0 and ITEM_RE.match(lines[j]):
+                group.child_indent = indent[j]
             continue
-        if m and (group is None or indent_of(line) == group.child_indent):
-            ind = indent_of(line)
+        if m and (group is None or indent[i] == group.child_indent):
+            ind = indent[i]
             # Item body: deeper lines, and blank lines followed by deeper lines.
             j = i + 1
             while j < n:
@@ -243,16 +254,16 @@ def parse(text):
                     k = j
                     while k < n and lines[k].strip() == '':
                         k += 1
-                    if k < n and indent_of(lines[k]) > ind and not HEADING_RE.match(lines[k]):
+                    if k < n and indent[k] > ind and not HEADING_RE.match(lines[k]):
                         j = k
                         continue
                     break
-                if indent_of(lines[j]) > ind:
+                if indent[j] > ind:
                     j += 1
                     continue
                 break
             content = m[3]
-            idm = ID_RE.search(content)
+            idm = ID_RE.search(content) if '<!-- id:' in content else None
             section = group.kind if group else 'other'
             body_text = ''.join(lines[i + 1:j])
             item = Item(i, j, ind, m[2], content, section, group.label if group else '', group.month if group else month,

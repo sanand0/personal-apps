@@ -1,5 +1,30 @@
 # Prompts
 
+## TODO conflict comparison and deployment improvements, 18 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+claude --model opus --effort medium
+-->
+
+In the TODO app, the compare versions popup is too narrow on desktop. I'd like to see a wider view - especially since the "Your app change" and "In the file now" cards are too narrow.
+It wasn't clear what "Mark done again" would do, exactly, i.e. what'd the final text be? The "Your app change" version? Or the "In the file now" version but with the state marked as done?
+Edit Task is really useful but needs to be taller for me to work better on it.
+
+---
+
+I ran `just deploy`. It was slow. My aim is to speed up `just deploy`.
+test_operations_on_real_tasks_round_trip is slow. How can we speed it up?
+And, if it's slow even after the speed up, how can we skip it during `just deploy` but retain it for testing?
+What else would speed up `just deploy` without hurting (and perhaps even improving) quality?
+Update accordingly.
+
+---
+
+Clean up unnecessary files, config, code, etc. Commit (including prompts.md) and push.
+
+<!-- claude --resume cd3af739-bb57-4ae0-a040-18d804587b16 -->
+
 ## TODO improvements, 17 Dec 2026
 
 <!--

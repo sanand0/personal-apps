@@ -12,7 +12,7 @@ sync-rich:
 
 # Unit tests (Python + JS) and Python/JS parser parity on the real corpus
 test:
-    for f in app/*.js home/*.js shared/*.js swipe/*.js todo/*.js; do node --check "$f" || exit 1; done
+    printf '%s\0' app/*.js home/*.js shared/*.js swipe/*.js todo/*.js | xargs -0 -n1 -P8 node --check
     uv run --python 3.13 -m unittest discover -s tests -v
     node --test tests/*.test.js
     node tests/parity.mjs ~/.local/share/ai-chat-viewer/www/index.json ~/Documents
@@ -42,8 +42,11 @@ stage:
     git ls-files -co --exclude-standard -z | tar --null -czf - -T - | ssh plutonium "C:\Windows\System32\tar.exe -xzf - -C C:\code\personal-apps.new"
     ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.new/deploy/plutonium.ps1 -Mode Stage'
 
-# Install a staged release, backing up the live task, settings and SQLite DB.
-plutonium: stage
+# Stage, then install on Plutonium.
+plutonium: stage install
+
+# Install the staged release, backing up the live task, settings and SQLite DB. Refuses without a passing stage.
+install:
     ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/personal-apps.new/deploy/plutonium.ps1 -Mode Install'
 
 # Smoke test the canonical URL from this machine (must be on the tailnet)
@@ -55,8 +58,18 @@ smoke:
     curl -sf -o /dev/null -w 'index %{http_code} %{size_download}B (gzip) %{time_total}s\n' -H 'Accept-Encoding: gzip' {{canonical}}/chats/api/index
     curl -sf -o /dev/null -w 'todo %{http_code} %{size_download}B %{time_total}s\n' {{canonical}}/todo/api/state
 
-# Test, deploy everywhere, smoke test
-deploy: test graphene plutonium smoke
+# Test while Windows stages (staging never touches production), then deploy everywhere and smoke test.
+deploy:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    log=$(mktemp)
+    just stage > "$log" 2>&1 & stage=$!
+    just test; tested=$?
+    wait $stage; staged=$?
+    if [ $staged -ne 0 ]; then cat "$log"; echo "Windows staging failed" >&2; fi
+    [ $tested -eq 0 ] && [ $staged -eq 0 ] || exit 1
+    tail -n1 "$log"; rm -f "$log"
+    just graphene install smoke
 
 # Browser end-to-end tests against a running server (default: canonical URL) via CDP on :9222
 e2e url=canonical:

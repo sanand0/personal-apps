@@ -132,8 +132,9 @@ Run from `~/code/personal-apps` on Graphene.
 just test         # unit tests and parser parity
 just stage        # stage the working files, probe a temporary Windows loopback port
 just plutonium    # stage, back up, and install the separate Windows live copy
+just install      # install what the last passing stage checked
 just smoke        # check the existing Chats origin
-just deploy       # normal redeploy: tests, Graphene mirror, Plutonium, Chats smoke
+just deploy       # normal redeploy: tests while Windows stages, then Graphene mirror, Plutonium install, smoke
 ```
 
 - Plutonium Git worktree is `C:\code\personal-apps`; `C:\code\personal-apps.live` is the replaceable deployment. The existing limited `AIChatViewer` task runs `deploy/serve.cmd` and logs to `%LOCALAPPDATA%\ai-chat-viewer\serve.log`.
