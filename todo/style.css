@@ -232,7 +232,7 @@ details.banner:not([open]) summary { white-space: nowrap; overflow: hidden; text
 .version-title { margin: .35rem 0 0; }
 .version-body { margin-top: .3rem; font: .78rem/1.45 var(--mono); white-space: pre-wrap; color: var(--muted); }
 .version-body mark { display: block; color: var(--ink); }
-#recovery { width: min(35rem, calc(100vw - 1rem)); }
+#recovery { width: min(72rem, calc(100vw - 1rem)); max-height: 94dvh; }
 #recovery p { margin: .55rem 0; }
 #recovery .row { display: flex; flex-wrap: wrap; gap: .4rem; margin: .45rem 0; }
 #recovery .recovery-actions { margin: .8rem 0; }
@@ -242,6 +242,7 @@ details.banner:not([open]) summary { white-space: nowrap; overflow: hidden; text
 #recovery :is(textarea, pre) { font: .82rem/1.45 var(--mono); }
 #recovery pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #recovery textarea { resize: vertical; }
+#recovery-markdown { min-height: min(24rem, 50dvh); max-height: 75dvh; }
 .banner .primary, #recovery .primary { background: var(--accent); color: var(--bg); font-weight: 700; }
 #recovery-status:empty { display: none; }
 .recovery-preview { overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: .65rem; padding: .5rem .7rem; background: var(--bg); }

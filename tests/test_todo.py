@@ -346,9 +346,12 @@ class Reconcile(Base):
         self.external(lambda t: t.replace('- [x] 11 Dec 2026. Update AI Builders.', '- [ ] 11 Dec 2026. Update AI Builders today.'))
         self.store.refresh()
         change, = self.store.state()['conflicts'][0]['changes']
-        self.assertEqual(change['recommend'], {'choice': 'reapply', 'label': 'Mark done again',
-                                               'why': 'The file has the task, and your change still applies to it.'})
+        rec = change['recommend']
+        self.assertEqual((rec['choice'], rec['label']), ('reapply', 'Mark done again'))
+        self.assertIn('keeps the text in the file', rec['why'])
         self.assertIn('Update AI Builders today.', change['file']['markdown'])
+        # The result is the file's text, marked done
+        self.assertRegex(rec['result']['markdown'], r'^\s*- \[x\] .*Update AI Builders today\.')
 
     def test_overwrite_review_recovers_last_seen_task_after_restart(self):
         base = '11 Dec 2026. Update AI Builders.'

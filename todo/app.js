@@ -1586,9 +1586,11 @@ function versionCard(label, version, other, missing) {
   return card;
 }
 
-function compareVersions(app, file, labels = ['Your app change', 'In the file now']) {
+function compareVersions(app, file, labels = ['Your app change', 'In the file now'], result) {
   const wrap = element('div', undefined, 'version-compare');
   wrap.append(versionCard(labels[0], app, file, 'The app change removed it.'), versionCard(labels[1], file, app, 'Not in the file.'));
+  // What the suggested choice would write, marked against the file
+  if (result) wrap.append(versionCard(result.label, result.version, file, ''));
   return wrap;
 }
 
@@ -1621,7 +1623,8 @@ function openRecovery(conflict, change) {
   const rec = change.recommend || { choice: 'keep', label: 'Keep the file' };
   const message = element('p', sameId.length > 1 ? 'More than one task uses the original ID.'
     : !saved ? 'The original task text is unavailable.' : `Suggested: ${rec.label}. ${rec.why || ''}`);
-  const preview = compareVersions(change.after || saved, change.file || current);
+  const preview = compareVersions(change.after || saved, change.file || current, undefined,
+    rec.result && { label: `After “${rec.label}”`, version: rec.result });
   body.replaceChildren(status, message, preview, actions);
 
   const previous = local.failed.findLast((f) => f.op.original === change.op);
@@ -1652,9 +1655,9 @@ function openRecovery(conflict, change) {
       : 'Edit the task to restore');
     const area = element('textarea');
     label.htmlFor = area.id = 'recovery-markdown';
-    area.rows = 5;
     area.spellcheck = false;
     area.value = recoveryDrafts[key] ?? source.markdown;
+    area.rows = Math.max(14, area.value.split('\n').length + 2);
     area.oninput = () => { recoveryDrafts[key] = area.value; persistDrafts(); };
     editing = editor;
     editor.append(label, area);
@@ -1836,8 +1839,9 @@ function renderBanners() {
           element('div', differenceSummary(change.after, change.file), 'recovery-note'));
         const actions = element('div', undefined, 'row');
         if (change.recommend) {
-          button(actions, change.recommend.label, () => resolveChange(c, change, change.recommend.choice), 'primary')
-            .disabled = !state.writes || local.outbox.some((op) => op.original === change.op);
+          const suggested = button(actions, change.recommend.label, () => resolveChange(c, change, change.recommend.choice), 'primary');
+          suggested.disabled = !state.writes || local.outbox.some((op) => op.original === change.op);
+          suggested.title = change.recommend.why || '';
         }
         button(actions, 'Compare', () => openRecovery(c, change));
         entry.append(actions);

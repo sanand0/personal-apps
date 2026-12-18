@@ -1257,8 +1257,10 @@ class TodoStore:
         except (Conflict, ValueError, TypeError, KeyError):
             lines, effects = self.doc.lines, []
         if effects and lines != self.doc.lines:
+            result = next((e['after'] for e in effects if e.get('after')), None)
             return {'choice': 'reapply', 'label': action_label(op),
-                    'why': 'The file has the task, and your change still applies to it.'}
+                    'why': 'The file has the task, and your change still applies to it. '
+                           'This keeps the text in the file and applies your change to it.', 'result': result}
         return {'choice': 'keep', 'label': 'Keep the file', 'why': 'The file already has what your change did.'}
 
     def recent_runs(self):
