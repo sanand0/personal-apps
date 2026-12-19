@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { displayText, filterSort, parseMeta, project, source, splitCapture, withCaptureDate } from '../todo/model.js';
+import { displayText, filterSort, inState, parseMeta, project, source, splitCapture, withCaptureDate } from '../todo/model.js';
 
 test('display text moves the priority and date prefix into pills', () => {
   assert.equal(displayText({ text: 'P2: By 11 Dec 2026? Check with Manju.' }), 'Check with Manju.');
@@ -43,16 +43,47 @@ test('offline projection shows completions, adds and moves before the server ans
 });
 
 test('filters never reorder unless asked', () => {
-  const rows = [{ text: 'x', priority: 2 }, { text: 'y', priority: 0 }, { text: 'z' }];
-  assert.deepEqual(filterSort(rows, { chips: [], sort: 'manual' }).map((r) => r.text), ['x', 'y', 'z']);
-  assert.deepEqual(filterSort(rows, { chips: ['urgent'], sort: 'manual' }).map((r) => r.text), ['y']);
-  assert.deepEqual(filterSort(rows, { chips: [], sort: 'priority' }).map((r) => r.text), ['y', 'z', 'x']);
+  const rows = [{ text: 'x', priority: 2, tags: ['Script'] }, { text: 'y', priority: 0, mentions: ['Codex'] }, { text: 'z', tags: ['Script'], agents: ['Codex'] }];
+  assert.deepEqual(filterSort(rows, { sort: 'manual' }).map((r) => r.text), ['x', 'y', 'z']);
+  assert.deepEqual(filterSort(rows, { tag: 'Script' }).map((r) => r.text), ['x', 'z']);
+  assert.deepEqual(filterSort(rows, { at: 'Codex' }).map((r) => r.text), ['y', 'z']);
+  assert.deepEqual(filterSort(rows, { tag: 'Script', at: 'Codex' }).map((r) => r.text), ['z']);
+  assert.deepEqual(filterSort(rows, { sort: 'priority' }).map((r) => r.text), ['y', 'z', 'x']);
+});
+
+test('states: a future capture date defers a task out of Open until that day', () => {
+  const t = '2026-12-18';
+  const rows = {
+    todo: { state: ' ', section: 'queue', captured: '2026-12-18' },
+    later: { state: ' ', section: 'queue', captured: '2026-12-20' },
+    started: { state: '>', section: 'inbox', captured: '2026-12-01' },
+    partial: { state: '.', section: 'done' },
+    late: { state: ' ', section: 'queue', by: '2026-12-17' },
+    guess: { state: ' ', section: 'queue', by: '2026-12-17', estimated: true },
+    old: { state: ' ', section: 'queue', captured: '2026-11-01', expired: true },
+    skipped: { state: ' ', section: 'done', skip: 'SKIP' },
+    done: { state: 'x', section: 'done', captured: '2026-12-20' },
+  };
+  const names = (state, today = t) => Object.keys(rows).filter((k) => inState(rows[k], state, today));
+  assert.deepEqual(names('open'), ['todo', 'started', 'late', 'guess']);
+  assert.deepEqual(names('pending'), ['todo', 'late', 'guess']);
+  assert.deepEqual(names('started'), ['started']);
+  assert.deepEqual(names('partial'), ['partial']);
+  assert.deepEqual(names('overdue'), ['late']);
+  assert.deepEqual(names('deferred'), ['later']);
+  assert.deepEqual(names('expired'), ['old']);
+  assert.deepEqual(names('skipped'), ['skipped']);
+  assert.deepEqual(names('completed'), ['done']);
+  assert.ok(names('open', '2026-12-20').includes('later'));
 });
 
 test('one date: due, priority and mentions edit the prefix like the server', async () => {
   const { setDue, setPriority, setMention, splitPrefix } = await import('../todo/model.js');
   assert.equal(setDue('P2: By 11 Dec 2026? Check with Manju.', { kind: 'on', date: '2026-12-13', at: '08:00' }), 'P2: On 13 Dec 2026 08:00. Check with Manju.');
   assert.equal(setDue('By 14 Dec 2026? Update AI.', { kind: null, captured: '2026-12-11' }), '11 Dec 2026. Update AI.');
+  // Start sets the plain date, which defers the task while it is in the future.
+  assert.equal(setDue('P2: 11 Dec 2026. Update AI.', { kind: 'start', date: '2026-12-20' }), 'P2: 20 Dec 2026. Update AI.');
+  assert.equal(setDue('On 13 Dec 2026 08:00. Update AI.', { kind: 'start', date: '2026-12-20' }), '20 Dec 2026. Update AI.');
   assert.equal(setPriority('11 Dec 2026. Update AI.', 1), 'P1: 11 Dec 2026. Update AI.');
   assert.equal(setMention('P1: 11 Dec 2026. Update AI.', { add: 'Pi' }), 'P1: 11 Dec 2026. @Pi Update AI.');
   assert.equal(splitPrefix('#SKIP Not mine. P2: 10 Dec 2026. @Claude x').skip, '#SKIP Not mine. ');

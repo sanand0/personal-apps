@@ -54,7 +54,8 @@ export function splitPrefix(text) {
   return { skip, pri, date, emoji, rest: body };
 }
 
-const fmtPhrase = (kind, iso, at, estimated) => kind === 'on' ? `On ${fmtDate(iso)}${at ? ' ' + at : ''}. ` : `By ${fmtDate(iso)}${estimated ? '?' : '.'} `;
+// start: the plain `DATE.` phrase, which also defers the task while it is in the future.
+const fmtPhrase = (kind, iso, at, estimated) => kind === 'start' ? `${fmtDate(iso)}. ` : kind === 'on' ? `On ${fmtDate(iso)}${at ? ' ' + at : ''}. ` : `By ${fmtDate(iso)}${estimated ? '?' : '.'} `;
 
 export function setDue(text, { kind, date, at, estimated, captured }) {
   const s = splitPrefix(text);
@@ -303,16 +304,30 @@ const SORTS = {
   newest: (a, b) => (b.captured || '').localeCompare(a.captured || ''),
 };
 
-export function filterSort(items, { chips = [], sort = 'manual', today }) {
-  let out = items.filter((item) => chips.every((chip) => {
-    if (chip === 'urgent') return item.priority != null && item.priority <= 1;
-    if (chip === 'dated') return item.by || item.on;
-    if (chip === 'overdue') return item.by && item.by < today;
-    if (chip.startsWith('@')) return (item.agents || []).includes(chip.slice(1));
-    if (chip.startsWith('#')) return (item.tags || []).includes(chip.slice(1));
-    if (chip === 'mine') return item.priority == null;
-    return true;
-  }));
+// A task captured on a future date is deferred: it stays out of every list (and away from agents) until that day, when
+// its capture date also starts its 10-day expiry clock. Only the Deferred state and search show it before then.
+export const isDeferred = (item, today) => isOpen(item) && !!item.captured && item.captured > today;
+
+// The State filter. Open is what the lists show by default; the rest narrow it or show what left it.
+export const STATES = [['open', 'Open'], ['pending', 'To do'], ['started', 'Started'], ['partial', 'Partly done'], ['overdue', 'Overdue'],
+  ['deferred', 'Deferred'], ['expired', 'Expired'], ['skipped', 'Skipped'], ['completed', 'Completed']];
+export function inState(item, state, today) {
+  const live = isOpen(item) && !isDeferred(item, today) && !item.expired;
+  if (state === 'open') return live;
+  if (state === 'pending') return live && item.state === ' ';
+  if (state === 'started') return live && item.state === '>';
+  if (state === 'partial') return item.state === '.' && !item.skip && !isDeferred(item, today);  // open, or waiting in the Done log
+  if (state === 'overdue') return live && !!item.by && item.by < today && !item.estimated;
+  if (state === 'deferred') return isDeferred(item, today);
+  if (state === 'expired') return isOpen(item) && !!item.expired;
+  if (state === 'skipped') return !!item.skip;
+  if (state === 'completed') return item.state === 'x' && !item.skip;
+  return true;
+}
+
+// #tag and @tag filters ('' = any), then the sort. Never reorders unless a sort is chosen.
+export function filterSort(items, { tag = '', at = '', sort = 'manual' }) {
+  let out = items.filter((item) => (!tag || (item.tags || []).includes(tag)) && (!at || (item.mentions || item.agents || []).includes(at)));
   if (SORTS[sort]) out = [...out].sort(SORTS[sort]);
   return out;
 }

@@ -1425,7 +1425,7 @@ class TodoStore:
     # ------------------------------------------------------------ agents
 
     def ready(self, agent=None):
-        """Accepted Queue tasks an agent may take: tagged for it, open, unexpired, unclaimed, not failed unchanged."""
+        """Accepted Queue tasks an agent may take: tagged for it, open, unexpired, not deferred, unclaimed, not failed unchanged."""
         with self.lock:
             self.refresh()
             today = now().date()
@@ -1434,7 +1434,7 @@ class TodoStore:
                 if item.section != 'queue' or not md.is_open(item):
                     continue
                 agents = item.meta.get('agents', [])
-                if not agents or (agent and agent not in agents) or md.expired(item, today):
+                if not agents or (agent and agent not in agents) or md.expired(item, today) or md.deferred(item, today):
                     continue
                 if item.id and self.active_claim(item.id):
                     continue
@@ -1744,9 +1744,10 @@ def set_priority(text, priority):
 
 
 def set_due(text, kind, iso_date, at, estimated, captured):
-    """One date per task: a reminder (On), a deadline (By, maybe estimated) or, without either, the capture date."""
-    if kind not in ('on', 'by', None, ''):
-        raise ValueError('due kind must be on, by or empty')
+    """One date per task: a reminder (On), a deadline (By, maybe estimated) or a start date (the plain `DATE.`, which
+    defers the task while it is in the future). With no kind, the capture date comes back."""
+    if kind not in ('on', 'by', 'start', None, ''):
+        raise ValueError('due kind must be on, by, start or empty')
     skip, pri, body, ident = split_prefix(text)
     emoji = ''
     m = re.match(r'(?:([^\w\s]{1,3}) )?(?:(?:On|By) )?' + md.DATE + r'(?:,? (?:at )?' + md.TIME + r')?\??\.?\s*', body, re.I)
@@ -1763,6 +1764,8 @@ def set_due(text, kind, iso_date, at, estimated, captured):
             if at and not re.fullmatch(r'\d{1,2}:\d{2}', at):
                 raise ValueError('time must be HH:MM')
             phrase = f'On {date}' + (f' {at}' if at else '') + '. '
+        elif kind == 'start':
+            phrase = f'{date}. '
         else:
             phrase = f'By {date}' + ('?' if estimated else '.') + ' '
     elif captured:

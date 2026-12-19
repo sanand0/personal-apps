@@ -1,7 +1,7 @@
 import { db, empty, getJSON, history as fetchHistory, onRemoteSync, postJSON, searchArchive, sync, waitForChange } from './sync.js';
 import {
-  addDays, daysBetween, displayText, dueState, filterSort, fmtDate, isOpen, isoDate, keyOf, matches, newId, opId,
-  parseMeta, project, ref, relDay, resultOf, retext, setResult, source, splitPrefix, withCaptureDate,
+  addDays, daysBetween, displayText, dueState, filterSort, fmtDate, inState, isDeferred, isOpen, isoDate, keyOf, matches, newId, opId,
+  parseMeta, project, ref, relDay, resultOf, retext, setResult, source, splitPrefix, STATES, withCaptureDate,
 } from './model.js';
 import { as, how, track } from './usage.js';
 import { element, markdown, reference } from '/swipe/markdown.js';
@@ -10,7 +10,6 @@ import { deviceName, initializeDevice, openDeviceNameDialog } from '/shared/devi
 const $ = (id) => document.getElementById(id);
 const content = $('content');
 const motion = () => !matchMedia('(prefers-reduced-motion: reduce)').matches;
-const VIEWS = ['today', 'queue', 'inbox', 'agents', 'done'];
 const AGENT_NOTE = 'An agent tag on an accepted Queue task authorises low-risk work: research, drafts, tests and code on an isolated branch. Sending, publishing, deploying, merging, paying, deleting and mark changes always come back to you.';
 let local = empty();
 let items = [];
@@ -23,7 +22,7 @@ const recoveryDrafts = {};
 let newTask = null;             // {section, state, pre, result, at, from}: the task being added, open at the top of its list (key NEW)
 const NEW = 'new';
 const showMore = {};
-let chips = [], sort = 'manual', query = '', archive = { q: '', items: [] }, doneFilter = 'all';
+let filters = { state: 'open', tag: '', at: '' }, sort = 'manual', query = '', archive = { q: '', items: [] };
 const registration = navigator.serviceWorker?.register('/todo/sw.js', { type: 'module' }).catch(() => null);
 if (location.protocol === 'https:') $('home-link').href = `https://${location.hostname}/`;
 const today = () => isoDate(new Date());
@@ -34,7 +33,10 @@ function route() {
   const hash = location.hash.slice(2) || 'queue';
   const [path, qs] = hash.split('?');
   const [view, arg] = path.split('/');
-  return { view: view || 'queue', arg: arg ? decodeURIComponent(arg) : '', params: new URLSearchParams(qs || '') };
+  const params = new URLSearchParams(qs || '');
+  // The Done tab became the State filter: old links (#/done, #/done?f=expired) open Queue in the matching state.
+  if (view === 'done') return { view: 'queue', arg: '', params: new URLSearchParams({ s: { done: 'completed', all: 'completed' }[params.get('f')] || params.get('f') || 'completed' }) };
+  return { view: view || 'queue', arg: arg ? decodeURIComponent(arg) : '', params };
 }
 
 function go(hash) {
@@ -45,12 +47,11 @@ function go(hash) {
 addEventListener('hashchange', () => {
   const r = route();
   if (r.view === 't') return openTask(r.arg);
-  if (r.view === 'done' && r.params.get('f')) doneFilter = r.params.get('f');
   track('view', { to: r.view, how: how() });
-  // Choosing a view leaves search.
+  // Choosing a view leaves search and resets the filters, unless the link names a state (#/queue?s=deferred).
   query = '';
   $('search').value = '';
-  chips = [];
+  filters = { state: r.params.get('s') || 'open', tag: '', at: '' };
   render();
   content.focus({ preventScroll: true });
   scrollTo({ top: 0 });
@@ -61,8 +62,12 @@ function openTask(key) {
   if (!item) { toast('That task is not in @todo.md now'); return go('#/queue'); }
   openKey = selectedKey = keyOf(item);
   openHow = 'link';
-  const view = item.section === 'done' || item.expired ? 'done' : item.section === 'suggested' ? 'suggested' : item.section;
-  history.replaceState(null, '', `#/${view}`);
+  // Open its list in the state that shows it.
+  const state = item.expired ? 'expired' : item.skip ? 'skipped' : item.state === 'x' ? 'completed'
+    : isDeferred(item, today()) ? 'deferred' : item.section === 'done' && item.state === '.' ? 'partial' : 'open';
+  const view = item.section === 'done' ? 'queue' : item.section;
+  filters = { state, tag: '', at: '' };
+  history.replaceState(null, '', `#/${view}${state === 'open' ? '' : '?s=' + state}`);
   render();
   requestAnimationFrame(() => focusTask(openKey, true));
 }
@@ -349,7 +354,8 @@ function metaPills(item, t) {
   if (item.state === '>') meta.append(pill('Started'));
   if (item.state === '.') meta.append(pill('Partly done'));
   if (item.expired) meta.append(pill('Expired', '', 'Optional idea older than 10 days'));
-  if (item.captured && !item.by && !item.on && route().view !== 'done') meta.append(element('span', relDay(item.captured, t)));
+  if (isDeferred(item, t)) meta.append(pill(`Starts ${relDay(item.captured, t)}`, 'on', 'Deferred: shows in its list from this date'));
+  else if (item.captured && !item.by && !item.on && !finished) meta.append(element('span', relDay(item.captured, t)));
   if (item.done && route().view === 'search') meta.append(pill(`Done ${relDay(item.done, t)}`));
   if (item.archive) meta.append(pill('Archive'));
   if (item.pending) meta.append(pill('Saving', 'pending', 'Saved on this device; syncing'));
@@ -594,6 +600,9 @@ document.addEventListener('pointerdown', () => { pointerHeld = true; }, true);
 const releasePointer = () => setTimeout(() => { pointerHeld = false; if (renderPending) { renderPending = false; render(); } }, 0);
 document.addEventListener('pointerup', releasePointer, true);
 document.addEventListener('pointercancel', releasePointer, true);
+// A native <select> list takes the pointerup, so the page never sees it: without this, picking a filter with the
+// mouse would not re-render until the next click anywhere.
+document.addEventListener('change', (e) => { if (e.target instanceof HTMLSelectElement) releasePointer(); }, true);
 
 function closePanel(item, why = '') {
   commitDraft(keyOf(item));
@@ -656,27 +665,30 @@ function quick(label, fn, title = '') {
   return b;
 }
 
-// One date per task: a reminder (On, optional time) or a deadline (By, maybe an estimate).
+// One date per task: a start date (the plain DATE., deferred while in the future), a reminder (On, optional time) or a
+// deadline (By, maybe an estimate).
 function dueControls(item) {
   const t = today();
   const kind = item.on ? 'on' : item.by ? 'by' : '';
-  const date = item.on || item.by || '';
-  const set = (patch, label) => change(item, 'due', { kind, date, at: item.at || null, estimated: !!item.estimated, ...patch }, label);
-  const nodes = [segmented('Date', [['', 'None'], ['on', 'Remind', 'Reminder: On DATE'], ['by', 'Due', 'Deadline: By DATE']], kind, (k) => {
-    if (!k) return set({ kind: null, date: null }, 'Date removed');
+  const date = item.on || item.by || item.captured || '';
+  const set = (patch, label) => change(item, 'due', { kind: kind || 'start', date, at: item.at || null, estimated: !!item.estimated, ...patch }, label);
+  const nodes = [segmented('Date', [['', 'Start', 'Start: DATE. Hidden until then'], ['on', 'Remind', 'Reminder: On DATE'], ['by', 'Due', 'Deadline: By DATE']], kind, (k) => {
+    // Back to Start: the capture date returns, so the task keeps the date it was added.
+    if (!k) return set({ kind: null, date: null }, 'Start date');
     set({ kind: k, date: date || addDays(t, 1), at: k === 'on' ? item.at || null : null, estimated: k === 'by' ? !!item.estimated : false },
       k === 'on' ? 'Reminder set' : 'Due date set');
   })];
-  if (kind) {
+  {
     const picker = element('div', undefined, 'picker');
-    const d = element('input'); d.type = 'date'; d.value = date; d.ariaLabel = kind === 'on' ? 'Remind on' : 'Due on'; d.dataset.field = 'date';
-    d.onchange = () => d.value && set({ date: d.value }, `${kind === 'on' ? 'Remind' : 'Due'} ${relDay(d.value, t)}`);
+    const d = element('input'); d.type = 'date'; d.value = date; d.dataset.field = 'date';
+    d.ariaLabel = { on: 'Remind on', by: 'Due on', '': 'Starts on' }[kind];
+    d.onchange = () => d.value && set({ date: d.value }, `${{ on: 'Remind', by: 'Due', '': 'Starts' }[kind]} ${relDay(d.value, t)}`);
     picker.append(d);
     if (kind === 'on') {
       const tm = element('input'); tm.type = 'time'; tm.value = item.at || ''; tm.ariaLabel = 'Time (optional)'; tm.dataset.field = 'time';
       tm.onchange = () => set({ at: tm.value || null }, tm.value ? `At ${tm.value}` : 'Any time');
       picker.append(tm);
-    } else {
+    } else if (kind === 'by') {
       const est = element('label', undefined, 'check');
       const cb = element('input'); cb.type = 'checkbox'; cb.checked = !!item.estimated; cb.dataset.field = 'estimate';
       cb.onchange = () => set({ estimated: cb.checked }, cb.checked ? 'Estimated date' : 'Firm deadline');
@@ -695,7 +707,12 @@ function dueControls(item) {
   const fri = addDays(t, ((5 - now.getDay() + 7) % 7) || 7);
   const remindAt = local.state?.prefs?.remind_at || '08:00';
   const h = (hhmm) => { const [hh, mm] = hhmm.split(':').map(Number); return `${hh % 12 || 12}${mm ? ':' + String(mm).padStart(2, '0') : ''}${hh < 12 ? 'am' : 'pm'}`; };
-  if (kind !== 'by') {
+  if (!kind) {
+    presets.append(quick('Tom', () => set({ date: addDays(t, 1) }, 'Starts tomorrow'), 'Tomorrow'));
+    presets.append(quick(dayName(sat), () => set({ date: sat }, `Starts ${dayName(sat)}`), fmtDate(sat)));
+    presets.append(quick(dayName(mon), () => set({ date: mon }, `Starts ${dayName(mon)}`), fmtDate(mon)));
+    presets.append(quick('+1 wk', () => set({ date: addDays(date > t ? date : t, 7) }, 'A week later'), 'One week later'));
+  } else if (kind === 'on') {
     if (now.getHours() < 19) presets.append(quick('7pm', () => set({ kind: 'on', date: t, at: '19:00' }, 'Remind 7pm'), 'Today 7pm'));
     presets.append(quick(`${h(remindAt)} tom`, () => set({ kind: 'on', date: addDays(t, 1), at: remindAt }, 'Remind tomorrow'), 'Tomorrow'));
     presets.append(quick(`${dayName(sat)} ${h(remindAt)}`, () => set({ kind: 'on', date: sat, at: remindAt }, `Remind ${dayName(sat)}`), fmtDate(sat)));
@@ -1158,7 +1175,21 @@ function clearButton() {
   return btn;
 }
 
-function toolbar(view, pool) {
+// A labelled <select> styled like Sort; highlighted while it narrows the list.
+function dropdown(label, options, value, onchange, active) {
+  const wrap = element('label', undefined, 'sort' + (active ? ' active' : ''));
+  wrap.append(element('span', label, 'sr-only'));
+  const select = element('select');
+  select.ariaLabel = label;
+  for (const [v, text] of options) { const o = element('option', text); o.value = v; select.append(o); }
+  select.value = value;
+  select.onchange = () => onchange(select.value);
+  wrap.append(select);
+  return wrap;
+}
+
+// rows: the tasks in the chosen state, before the #tag and @tag filters, so each dropdown counts what it can narrow.
+function toolbar(view, rows) {
   const bar = $('toolbar');
   bar.replaceChildren();
   if (!['queue', 'inbox'].includes(view)) return;
@@ -1174,67 +1205,90 @@ function toolbar(view, pool) {
   select.onchange = () => { sort = select.value; track('sort', { sort, view }); ghosts.clear(); render(); };
   sortWrap.append(select);
   bar.append(sortWrap, element('span', undefined, 'divider'));
-  const options = [['urgent', 'P0–P1'], ['dated', 'Dated'], ['overdue', 'Overdue'], ['mine', 'Mine']];
-  const agents = new Set(pool.flatMap((i) => i.mentions || i.agents || []));
-  for (const a of [...agents].sort()) options.push(['@' + a, '@' + a]);
-  const tagCounts = {};
-  for (const i of pool) for (const t of i.tags || []) tagCounts[t] = (tagCounts[t] || 0) + 1;
-  for (const [t] of Object.entries(tagCounts).sort((a, b) => b[1] - a[1]).slice(0, 6)) options.push(['#' + t, '#' + t]);
-  for (const [value, label] of options) {
-    const chip = element('button', label, 'chip');
-    chip.type = 'button';
-    chip.setAttribute('aria-pressed', String(chips.includes(value)));
-    chip.onclick = () => {
-      chips = chips.includes(value) ? chips.filter((c) => c !== value) : [...chips, value];
-      track('filter', { chip: value, on: chips.includes(value), view });
-      ghosts.clear(); render();
-    };
-    bar.append(chip);
+  const set = (key, value) => {
+    filters = { ...filters, [key]: value };
+    track('filter', { chip: key + ':' + value, on: !!value, view });
+    if (key === 'state') history.replaceState(null, '', `#/${view}${value === 'open' ? '' : '?s=' + value}`);
+    ghosts.clear(); render();
+  };
+  // Inbox items leave Inbox when they are done, skipped or expire, so those states only make sense in Queue.
+  const states = view === 'inbox' ? STATES.filter(([s]) => !['expired', 'skipped', 'completed'].includes(s)) : STATES;
+  bar.append(dropdown('State', states, filters.state, (v) => set('state', v), filters.state !== 'open'));
+  for (const [key, mark, of] of [['tag', '#', (i) => i.tags || []], ['at', '@', (i) => i.mentions || i.agents || []]]) {
+    const n = {};
+    for (const i of rows) for (const v of of(i)) n[v] = (n[v] || 0) + 1;
+    if (filters[key] && !n[filters[key]]) n[filters[key]] = 0;
+    const options = Object.entries(n).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([v, c]) => [v, `${mark}${v} (${c})`]);
+    bar.append(dropdown(`${mark}tag`, [['', `All ${mark}tags`], ...options], filters[key], (v) => set(key, v), !!filters[key]));
   }
 }
 
-function renderQueue(t) {
+const EMPTY = { queue: ['Queue is clear.', ' Add with + or N.'], inbox: ['Nothing to sort.', ' Ideas and captures land here; they never expire.'] };
+
+// Queue and Inbox: tasks in the chosen state, narrowed by #tag and @tag. Finished tasks live in the Done log, grouped by day.
+function renderList(view, t) {
   const frag = document.createDocumentFragment();
+  const { state, tag, at } = filters;
   const suggested = items.filter((i) => i.section === 'suggested' && isOpen(i));
-  if (suggested.length) {
+  if (view === 'queue' && suggested.length && state === 'open') {
     const banner = element('div', undefined, 'banner info');
     const link = element('a', `Review ${suggested.length} suggestion${suggested.length > 1 ? 's' : ''}`);
     link.href = '#/suggested';
     banner.append(link, ' from the pending-actions audit and agents.');
     frag.append(banner);
   }
-  const pool = items.filter((i) => i.section === 'queue' && isOpen(i) && !i.expired);
-  toolbar('queue', pool);
-  const current = filterSort(pool, { chips, sort, today: t });
-  const draggable = sort === 'manual' && !chips.length;
-  frag.append(section('Queue', current.length, clearButton()));
-  if (!current.length && !ghosts.size) frag.append(emptyNote('Queue is clear.', ' Add with + or N.'));
-  const ul = listWithGhosts(current, 'queue', { draggable });
-  const added = newRow('queue');
+  const here = (i) => (view === 'inbox' ? i.section === 'inbox' : ['queue', 'done'].includes(i.section));
+  const pool = items.filter((i) => here(i) && i.state !== null && inState(i, state, t));
+  toolbar(view, pool);
+  const rows = filterSort(pool, { tag, at, sort });
+  const listed = rows.filter((i) => i.section !== 'done');
+  const logged = rows.filter((i) => i.section === 'done');
+  const title = state === 'open' ? { queue: 'Queue', inbox: 'Inbox' }[view] : STATES.find(([s]) => s === state)[1];
+  frag.append(section(title, rows.length, clearButton()));
+  if (state === 'deferred') frag.append(element('p', 'Tasks dated in the future. Each one joins its list on its date, and its 10 days before expiry start then.', 'empty'));
+  if (state === 'expired') frag.append(element('p', 'Queued ideas with only a capture date expire after 10 days, unless they are among the first 20 in Queue. They stay in @todo.md. Move one to the top of Queue (Top) or Keep it (adds #KEEP) to bring it back, or skip it.', 'empty'));
+  if (!rows.length && !ghosts.size) frag.append(state === 'open' && !tag && !at ? emptyNote(...EMPTY[view]) : emptyNote('Nothing here.', ''));
+  const ul = listWithGhosts(listed, view, { draggable: sort === 'manual' && state === 'open' && !tag && !at });
+  const added = newRow(view);
   if (added) ul.prepend(added);
-  frag.append(ul);
-  const expired = items.filter((i) => i.section === 'queue' && isOpen(i) && i.expired).length;
-  if (expired) {
+  if (ul.children.length || !logged.length) frag.append(ul);
+  if (logged.length) frag.append(doneLog(logged, view, t));
+  if (view === 'queue' && state === 'open') {
+    const expired = items.filter((i) => i.section === 'queue' && inState(i, 'expired', t)).length;
+    const deferred = items.filter((i) => i.section === 'queue' && inState(i, 'deferred', t)).length;
     const p = element('p', undefined, 'empty');
-    const a = element('a', `${expired} optional ideas expired`);
-    a.href = '#/done?f=expired';
-    p.append(a, ' after 10 days below the top 20. They stay in @todo.md and can be brought back.');
-    frag.append(p);
+    const link = (n, text, s) => { const a = element('a', `${n} ${text}`); a.href = `#/queue?s=${s}`; return a; };
+    if (deferred) p.append(link(deferred, 'deferred', 'deferred'), ' until their date. ');
+    if (expired) p.append(link(expired, 'optional ideas expired', 'expired'), ' after 10 days below the top 20. They stay in @todo.md and can be brought back.');
+    if (p.childNodes.length) frag.append(p);
   }
   return frag;
 }
 
-function renderInbox(t) {
+const renderQueue = (t) => renderList('queue', t);
+const renderInbox = (t) => renderList('inbox', t);
+
+// Finished tasks, grouped by the day they were logged; a task reopened from here stays visible in its day until you leave.
+function doneLog(rows, view, t) {
   const frag = document.createDocumentFragment();
-  const pool = items.filter((i) => i.section === 'inbox' && isOpen(i));
-  toolbar('inbox', pool);
-  const rows = filterSort(pool, { chips, sort, today: t });
-  frag.append(section('Inbox', rows.length, clearButton()));
-  if (!rows.length && !ghosts.size) frag.append(emptyNote('Nothing to sort.', ' Ideas and captures land here; they never expire.'));
-  const ul = listWithGhosts(rows, 'inbox', { draggable: sort === 'manual' && !chips.length });
-  const added = newRow('inbox');
-  if (added) ul.prepend(added);
-  frag.append(ul);
+  const limit = showMore.done || 120;
+  const days = [];
+  for (const item of rows.slice(0, limit)) {
+    const day = item.done || item.group;
+    if (days.at(-1)?.day !== day) days.push({ day, item, rows: [] });
+    days.at(-1).rows.push(item);
+  }
+  for (const [k, g] of ghosts) {
+    if (g.view !== view || !g.list || days.some((d) => d.day === g.list)) continue;
+    const it = items.find((i) => keyOf(i) === k || i.id === k);
+    if (it) days.push({ day: g.list, item: it, rows: [] });
+  }
+  for (const { day, item, rows: dayRows } of days) {
+    frag.append(section(item.done && day === item.done ? `${relDay(item.done, t)} · ${fmtDate(item.done)}` : day, dayRows.length));
+    frag.append(listWithGhosts(dayRows, view, { list: day }));
+  }
+  if (rows.length > limit) frag.append(moreButton('done', rows.length));
+  frag.append(element('p', 'Older months are in archive/todo-archive.md: search finds them.', 'empty'));
   return frag;
 }
 
@@ -1281,7 +1335,7 @@ function habitRows(t) {
 function renderToday(t) {
   $('toolbar').replaceChildren();
   const frag = document.createDocumentFragment();
-  const open = items.filter((i) => isOpen(i) && i.section !== 'suggested');
+  const open = items.filter((i) => isOpen(i) && i.section !== 'suggested' && !isDeferred(i, t));
   const overdue = open.filter((i) => i.by && i.by < t && !i.estimated);
   const dueSoon = open.filter((i) => i.by && i.by >= t && daysBetween(t, i.by) <= 2 && !overdue.includes(i));
   const reminders = open.filter((i) => i.on && i.on <= t && !overdue.includes(i) && !dueSoon.includes(i));
@@ -1334,7 +1388,7 @@ function ghostsFor(view, list = '') { return [...ghosts.values()].filter((g) => 
 function renderAgents(t) {
   $('toolbar').replaceChildren();
   const frag = document.createDocumentFragment();
-  const open = items.filter((i) => isOpen(i) && i.section === 'queue');
+  const open = items.filter((i) => isOpen(i) && i.section === 'queue' && !isDeferred(i, t));
   const needs = items.filter((i) => i.run && ['review', 'blocked', 'failed', 'handoff', 'partial'].includes(i.run.status) && isOpen(i));
   const running = open.filter((i) => i.claim);
   const ready = open.filter((i) => i.agents?.length && !i.claim && !i.expired && !needs.includes(i));
@@ -1359,53 +1413,6 @@ function renderAgents(t) {
     }
     frag.append(ul);
   }
-  return frag;
-}
-
-function renderDone(t, params) {
-  const frag = document.createDocumentFragment();
-  const filters = [['all', 'All'], ['done', 'Completed'], ['skipped', 'Skipped'], ['partial', 'Partial'], ['expired', 'Expired']];
-  const bar = $('toolbar');
-  bar.replaceChildren();
-  for (const [value, label] of filters) {
-    const chip = element('button', label, 'chip');
-    chip.type = 'button';
-    chip.setAttribute('aria-pressed', String(doneFilter === value));
-    chip.onclick = () => { doneFilter = value; track('filter', { chip: value, on: true, view: 'done' }); render(); };
-    bar.append(chip);
-  }
-  if (doneFilter === 'expired') {
-    const rows = items.filter((i) => i.section === 'queue' && isOpen(i) && i.expired);
-    frag.append(section('Expired optional ideas', rows.length));
-    frag.append(element('p', 'Queued ideas with only a capture date expire after 10 days, unless they are among the first 20 in Queue. They stay in @todo.md. Move one to the top of Queue (Top) or Keep it (adds #KEEP) to bring it back, or skip it.', 'empty'));
-    frag.append(list(rows.slice(0, showMore.expired || 150)));
-    if (rows.length > (showMore.expired || 150)) frag.append(moreButton('expired', rows.length));
-    return frag;
-  }
-  let rows = items.filter((i) => i.section === 'done' && i.state !== null);
-  if (doneFilter === 'done') rows = rows.filter((i) => i.state === 'x' && !i.skip);
-  if (doneFilter === 'skipped') rows = rows.filter((i) => i.skip);
-  if (doneFilter === 'partial') rows = rows.filter((i) => i.state === '.' && !i.skip);
-  const limit = showMore.done || 120;
-  // Group by day; a task reopened from here stays visible in its day until you leave the view.
-  const days = [];
-  for (const item of rows.slice(0, limit)) {
-    const day = item.done || item.group;
-    if (days.at(-1)?.day !== day) days.push({ day, item, rows: [] });
-    days.at(-1).rows.push(item);
-  }
-  for (const [k, g] of ghosts) {
-    if (g.view !== 'done' || days.some((d) => d.day === g.list)) continue;
-    const it = items.find((i) => keyOf(i) === k || i.id === k);
-    if (it) days.push({ day: g.list, item: it, rows: [] });
-  }
-  for (const { day, item, rows: dayRows } of days) {
-    frag.append(section(item.done && day === item.done ? `${relDay(item.done, t)} · ${fmtDate(item.done)}` : day, dayRows.length));
-    frag.append(listWithGhosts(dayRows, 'done', { list: day }));
-  }
-  if (!rows.length) frag.append(emptyNote('Nothing here yet.', ''));
-  if (rows.length > limit) frag.append(moreButton('done', rows.length));
-  frag.append(element('p', 'Older months are in archive/todo-archive.md: search finds them.', 'empty'));
   return frag;
 }
 
@@ -1909,12 +1916,12 @@ function renderBanners() {
 }
 
 function counts(t) {
-  const open = items.filter(isOpen);
+  const open = items.filter((i) => isOpen(i) && !isDeferred(i, t));
   const today = open.filter((i) => i.section !== 'suggested' && ((i.by && i.by <= addDays(t, 2) && !i.estimated) || (i.on && i.on <= t))).length;
   const queue = open.filter((i) => i.section === 'queue' && !i.expired).length;
   const inbox = open.filter((i) => i.section === 'inbox').length;
   const agents = items.filter((i) => i.run && ['review', 'blocked', 'failed', 'handoff'].includes(i.run.status) && isOpen(i)).length;
-  return { today, queue, inbox, agents, done: '' };
+  return { today, queue, inbox, agents };
 }
 
 // Opening and collapsing a task, noticed at render so that every path counts: how it was opened and closed, how long
@@ -1949,7 +1956,7 @@ function render(now = false) {
   const fieldName = active?.dataset?.field;
   const typing = fieldName && (active.tagName === 'TEXTAREA' || active.type === 'text');
   const caret = typing ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
-  const builders = { today: renderToday, queue: renderQueue, inbox: renderInbox, agents: renderAgents, done: (tt) => renderDone(tt, r.params),
+  const builders = { today: renderToday, queue: renderQueue, inbox: renderInbox, agents: renderAgents,
     suggested: renderSuggested, lists: renderLists, notifications: renderNotifications, search: renderSearch };
   const frag = (builders[view] || renderQueue)(t);
   // The box being typed in moves into the new list as it is (same element, value, caret and listeners), so a sync
@@ -2039,7 +2046,7 @@ document.addEventListener('keydown', (e) => {
     j: () => moveSelection(1), ArrowDown: () => moveSelection(1), k: () => moveSelection(-1), ArrowUp: () => moveSelection(-1),
     n: () => openNew(), a: () => openNew(), '/': () => $('search').focus(), '?': () => $('help').showModal(),
     u: () => undo(), c: () => { ghosts.clear(); render(); },
-    1: () => go('#/today'), 2: () => go('#/queue'), 3: () => go('#/inbox'), 4: () => go('#/agents'), 5: () => go('#/done'),
+    1: () => go('#/today'), 2: () => go('#/queue'), 3: () => go('#/inbox'), 4: () => go('#/agents'),
     Escape: () => { if (openKey) { const k = openKey; commitDraft(k); openKey = editingKey = undefined; openHow = 'esc'; render(); focusTask(k); } },
   };
   const itemMap = item ? {
@@ -2142,7 +2149,7 @@ $('push-test').onclick = async () => {
   // A task still being added when the page closed reopens in its list.
   if (newTask && route().view !== newTask.section) history.replaceState(null, '', `${location.pathname}#/${newTask.section}`);
   const r = route();
-  if (r.view === 'done' && r.params.get('f')) doneFilter = r.params.get('f');
+  if (r.params.get('s')) filters.state = r.params.get('s');
   render();
   if (r.view === 't' && local.state) openTask(r.arg);
   if (sharedText.length) openNew('inbox', [...new Set(sharedText)].join(' '), 'share');

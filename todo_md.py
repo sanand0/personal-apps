@@ -303,6 +303,12 @@ def expired(item, today, days=EXPIRY_DAYS, top=KEEP_TOP):
     return False
 
 
+def deferred(item, today):
+    """A task captured on a future date stays out of lists and away from agents until that day. Mirrors model.js isDeferred."""
+    captured = item.meta.get('captured')
+    return is_open(item) and bool(captured) and captured > today.isoformat()
+
+
 def is_open(item):
     return item.state in (' ', '>', '.') and 'skip' not in item.meta and item.section in ('queue', 'inbox', 'suggested')
 

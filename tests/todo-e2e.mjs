@@ -452,12 +452,12 @@ try {
   });
 
   await step('views render in both themes; search finds the archive', async () => {
-    for (const view of ['today', 'inbox', 'agents', 'done', 'lists', 'suggested']) {
+    for (const view of ['today', 'inbox', 'agents', 'queue?s=completed', 'lists', 'suggested']) {
       await laptop.go('#/' + view);
       await laptop.wait(`document.querySelector('#content').children.length > 0`, view);
     }
-    // The Expired filter lists the expired ideas (the real file has many), linked from Queue.
-    await laptop.go('#/done?f=expired');
+    // The Expired state lists the expired ideas (the real file has many), linked from Queue.
+    await laptop.go('#/queue?s=expired');
     await laptop.wait(`document.querySelectorAll('#content .task .pill').length && [...document.querySelectorAll('#content .task')].every((r) => r.textContent.includes('Expired'))`, 'expired tasks listed');
     // Today lists tasks under way (earlier steps started some).
     await laptop.go('#/today');
@@ -470,13 +470,56 @@ try {
     await phone.shot('phone-today-dark');
     await phone.go('#/agents');
     await phone.shot('phone-agents-dark');
-    await laptop.go('#/done');
+    await laptop.go('#/queue?s=completed');
     await laptop.shot('laptop-done-dark');
     await laptop.evaluate(`(() => { const s = document.getElementById('search'); s.value = 'datasette'; s.dispatchEvent(new Event('input')); })()`);
     await laptop.wait(`[...document.querySelectorAll('.pill')].some((p) => p.textContent === 'Archive')`, 'archive search');
     await laptop.shot('laptop-search-dark');
     await laptop.evaluate(`window.theme.set('auto')`);
     await phone.evaluate(`window.theme.set('auto')`);
+  });
+
+  await step('a future date defers a task until that day; State, #tag and @tag dropdowns filter; the Done tab is gone', async () => {
+    const before = read();
+    const later = new Date(Date.now() + 3 * 864e5);
+    const date = `${later.getDate()} ${later.toLocaleString('en', { month: 'short' })} ${later.getFullYear()}`;
+    writeFileSync(file, before.replace(/^- Queue(\r?\n)/m, (m, nl) => `${m}  - [ ] ${date}. #Later @Pat Deferred e2e task${nl}`));
+    const sel = (label) => `document.querySelector('#toolbar select[aria-label="${label}"]')`;
+    // A mouse opens the native list with a pointerdown whose pointerup the page never sees: the pick must still show at once.
+    const pick = (label, value) => laptop.evaluate(`(() => { const s = ${sel(label)}; s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const has = (text) => laptop.evaluate(`[...document.querySelectorAll('#content .task')].some((r) => r.textContent.includes(${JSON.stringify(text)}))`);
+    await laptop.go('#/queue');
+    await laptop.wait(`[...document.querySelectorAll('#content a')].some((a) => a.getAttribute('href') === '#/queue?s=deferred')`, 'link to deferred tasks');
+    assert(!(await has('Deferred e2e task')), 'a deferred task shows in Queue');
+    assert.equal(await laptop.evaluate(`document.querySelector('#tabs a[data-view=done]')`), null, 'Done tab');
+    const states = await laptop.evaluate(`[...${sel('State')}.options].map((o) => o.value).join()`);
+    assert.equal(states, 'open,pending,started,partial,overdue,deferred,expired,skipped,completed');
+    await pick('State', 'deferred');
+    await laptop.wait(`location.hash === '#/queue?s=deferred'`, 'state in the URL');
+    await laptop.wait(`[...document.querySelectorAll('#content .task')].some((r) => r.textContent.includes('Deferred e2e task') && r.textContent.includes('Starts'))`, 'deferred task listed with its start');
+    await laptop.shot('laptop-deferred');
+    // Start is the plain date: the panel shows the deferred date under Start, and a preset moves it.
+    const iso = `${later.getFullYear()}-${String(later.getMonth() + 1).padStart(2, '0')}-${String(later.getDate()).padStart(2, '0')}`;
+    await laptop.evaluate(`[...document.querySelectorAll('#content .task')].find((r) => r.textContent.includes('Deferred e2e task')).querySelector('.text').click()`);
+    await laptop.wait(`document.querySelector('.task.open .seg[aria-label=Date] [aria-checked=true]')?.textContent === 'Start'`, 'Start selected for a plain date');
+    assert.equal(await laptop.evaluate(`document.querySelector('.task.open input[aria-label="Starts on"]').value`), iso);
+    await laptop.evaluate(`[...document.querySelectorAll('.task.open .presets button')].find((b) => b.textContent === '+1 wk').click()`);
+    await fileUntil((t) => t.split('\n').some((l) => /- \[ \] \d{1,2} \w{3} \d{4}\. #Later @Pat Deferred e2e task/.test(l) && !l.includes(date)), 'start date moved a week later');
+    await laptop.key('Escape');
+    await pick('#tag', 'Later');
+    assert(await laptop.evaluate(`[...document.querySelectorAll('#content .task')].every((r) => r.textContent.includes('#Later'))`), '#tag filter');
+    await pick('#tag', '');
+    await pick('@tag', 'Pat');
+    assert(await has('Deferred e2e task'), '@tag filter');
+    await laptop.go('#/today');
+    assert(!(await has('Deferred e2e task')), 'a deferred task shows on Today');
+    await laptop.go('#/queue?s=completed');
+    await laptop.wait(`document.querySelector('#content h2')?.textContent.startsWith('Completed') && [...document.querySelectorAll('#content .task')].every((r) => r.dataset.state === 'x')`, 'completed tasks by day');
+    await laptop.go('#/done?f=expired');
+    await laptop.wait(`${sel('State')}?.value === 'expired'`, 'old Done links still work');
+    await phone.go('#/queue');
+    await phone.shot('phone-queue-filters');
+    writeFileSync(file, before);
   });
 
   await step('accessibility basics: every checkbox and button has a name; tabs mark the current view', async () => {

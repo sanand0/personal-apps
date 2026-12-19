@@ -1082,3 +1082,23 @@ This may not be the best paradigm. What's a better interface? Maybe a popup that
 Also, Read Aloud works directly because I created a shortcut to Edge rather than installing it as an app. So, if you think it's worth removing some of the Read Aloud additional functionality to simplify the app, we can do that.
 
 <!-- claude --resume 620c08b0-da47-481e-8951-29ea970ef233 -->
+
+---
+
+I need a way of deferring TODOs so they don't appear until I need them later. Maybe just setting a future start date will do the trick? Of course, I need a view where I can see them.
+
+What I mean is, instead of `- [ ] 18 Dec 2026. I need a way...` if I said `- [ ] 20 Dec 2026. I need a way...` it wouldn't appear on my TODOs until 20 Dec 2026.
+
+Also, the current set of filters: P0-P1, Dated, Overdue, etc. are completely unused. Here's what would be useful for me: a dropdown to pick the state (Pending, Overdue, Started, Partial, Skipped, Completed, Expired, ... did I miss any?), a dropdown to pick the #tag, a dropdown to pick the @tag. That means we can get rid of the "Done" tab.
+
+The filters are very slow. How can we dramatically speed it up? In fact, this should work offline, in case it's the network that's slowing it down. If it's happening on the client, it should be WAY faster.
+
+Right now, there's no way to set the date for the deferred TODOs except by typing it in. Let's do this. The Date can be None | Remind | Due, right? Let the "None" represent the date. So:
+
+- 20 Dec 2026. ... This is a "None" date and is deferred if it's in the future. I can change it just like other dates. Instead of None, let's call it "Start".
+
+The convention for Remind and Due can remain the same.
+
+We might need to update pending-actions.md accordingly.
+
+[Claude Duet task](https://claude.ai/duet?pane=tasks&task=u84c75275ea65a71899d9b334ff62dcfe)

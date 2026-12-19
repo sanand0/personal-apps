@@ -152,6 +152,14 @@ class Parsing(unittest.TestCase):
         self.assertFalse(md.expired(on_top.items[0], today))
         self.assertEqual(on_top.items[-1].queue_rank, md.KEEP_TOP)
 
+    def test_future_capture_date_defers(self):
+        doc = md.parse('## Dec 2026 Queue\n- Queue\n  - [ ] 20 Dec 2026. Later\n  - [ ] 11 Dec 2026. Now\n  - [x] 20 Dec 2026. Done early\n')
+        today = TODAY.date()
+        self.assertEqual([md.deferred(i, today) for i in doc.items], [True, False, False])
+        # Its 10 days before expiry start on its date, not before.
+        self.assertFalse(md.expired(doc.items[0], dt.date(2026, 12, 30), top=0))
+        self.assertTrue(md.expired(doc.items[0], dt.date(2026, 12, 31), top=0))
+
     def test_paste_splits_lists_and_keeps_details(self):
         items = md.parse_capture('- one\n  - detail\n- [ ] two\n* three')
         self.assertEqual(items, ['one\n  - detail', 'two', 'three'])
@@ -574,6 +582,12 @@ class OneDate(Base):
         self.run_op('due', 'Update AI Builders', kind=None)
         self.assertRegex(self.line('AI Builders'), r'- \[ \] 11 Dec 2026\. Update AI Builders\.')
 
+    def test_start_sets_the_plain_date_that_defers(self):
+        self.run_op('due', 'Update AI Builders', kind='start', date='2026-12-20')
+        self.assertRegex(self.line('AI Builders'), r'- \[ \] 20 Dec 2026\. Update AI Builders\.')
+        self.run_op('due', 'Manju', kind='start', date='2026-12-21')
+        self.assertIn('- [ ] P2: 21 Dec 2026. Check with Manju on HR rotation.', self.text())
+
     def test_due_keeps_priority_and_replaces_a_deadline(self):
         self.run_op('due', 'Manju', kind='on', date='2026-12-12')
         self.assertIn('- [ ] P2: On 12 Dec 2026. Check with Manju on HR rotation.', self.text())
@@ -639,6 +653,10 @@ class Agents(Base):
         self.assertEqual(self.store.ready('Codex'), [])
         with self.assertRaises(todo_store.Conflict):
             self.store.claim(self.ref('Update AI Builders'), 'Codex')  # not tagged
+
+    def test_deferred_tasks_wait_for_their_date(self):
+        self.external(lambda t: t.replace('- Queue\n', '- Queue\n  - [ ] 20 Dec 2026. @Codex Write the later script.\n', 1))
+        self.assertNotIn('later script', ' '.join(r['text'] for r in self.store.ready('Codex')))
 
     def test_failed_verification_cannot_complete(self):
         claim = self.store.claim({'fp': self.store.ready('Codex')[0]['fp']}, 'Codex')
