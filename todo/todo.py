@@ -12,7 +12,7 @@
   todo.py report RUN --status done|partial|review|blocked|failed|running --summary TEXT
                 [--evidence TEXT ...] [--artifact PATH ...] [--remaining TEXT ...] [--verified] [--result FILE] [--branch B]
   todo.py suggest TEXT [--evidence TEXT] [--source NAME] [--priority 0-3] [--kind new|edit|close|skip|merge --target TASK]
-  todo.py add TEXT [--inbox]                    agents add to Suggested (default) or Inbox, never straight to Queue
+  todo.py add TEXT [--inbox] [--parent TASK]    agents add to Suggested (default) or Inbox, never straight to Queue
   todo.py note TASK TEXT                        append a detail line to a task
   todo.py card TASK --question Q --a A --b B [--context C] [--delegate-on-a Codex]
   todo.py handoff TASK --agent ChatGPT --prompt-file FILE
@@ -58,7 +58,8 @@ def fail(message, **extra):
 
 def ref(task):
     if task.startswith('fp:'):
-        return {'fp': task[3:]}
+        parts = task[3:].rsplit(':', 1)
+        return {'parent': parts[0], 'fp': parts[1]} if len(parts) == 2 else {'fp': parts[0]}
     return {'id': task}
 
 
@@ -86,7 +87,8 @@ def main():
     s = sub.add_parser('suggest'); s.add_argument('text'); s.add_argument('--evidence', default='')
     s.add_argument('--source', default=''); s.add_argument('--priority', type=int, default=2)
     s.add_argument('--kind', default='new'); s.add_argument('--target'); s.add_argument('--op')
-    s = sub.add_parser('add'); s.add_argument('text'); s.add_argument('--inbox', action='store_true'); s.add_argument('--op')
+    s = sub.add_parser('add'); s.add_argument('text'); s.add_argument('--inbox', action='store_true')
+    s.add_argument('--parent'); s.add_argument('--op')
     s = sub.add_parser('note'); s.add_argument('task'); s.add_argument('text')
     s = sub.add_parser('card'); s.add_argument('task'); s.add_argument('--question', required=True)
     s.add_argument('--a', required=True); s.add_argument('--b', required=True); s.add_argument('--context', default='')
@@ -128,8 +130,10 @@ def main():
             body['op'] = a.op
         out = call('POST', 'suggest', body, agent=agent)
     elif a.cmd == 'add':
-        op = {'id': a.op or f'cli-{os.urandom(6).hex()}', 'type': 'add',
-              'new': {'text': a.text, 'section': 'inbox' if a.inbox else 'suggested'}}
+        new = {'text': a.text, 'section': 'inbox' if a.inbox else 'suggested'}
+        if a.parent:
+            new['parent'] = ref(a.parent)
+        op = {'id': a.op or f'cli-{os.urandom(6).hex()}', 'type': 'add', 'new': new}
         out = call('POST', 'ops', {'ops': [op]}, agent=agent)
     elif a.cmd == 'note':
         item, _ = find(a.task, agent)

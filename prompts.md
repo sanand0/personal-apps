@@ -1,5 +1,40 @@
 # Prompts
 
+## Sub-TODOs, 20 Dec 2026
+
+<!--
+cd ~/code/personal-apps/
+agy --model gemini-4-carbon --effort medium
+-->
+
+Support subtasks in the todo/ app.
+For example, the "Kenneth" task has subtasks.
+Use Google Tasks as an inspiration for functionality and design and add this capability.
+Keep in mind that I would like the UI to display subtasks indented and reorder them - which should reflect in the Markdown.
+I'd like to re-use as much of the main tasks functionality as possible, i.e. sub-tasks are treated practically on par with main tasks and behave similarly.
+I should be able to edit the task in Markdown easily, moving it around, promoting it to a task or promoting a task to a subtask.
+You may want to plan first, think through the functional and UI design implications, etc.
+Feel free to ask me questions about tradeoffs that you absolutely need me for.
+Then proceed to implement.
+
+---
+
+What happens if we have a TODO like this? I'm OK with whatever is a sensible approach - I just want to make sure this doesn't mess up things. Handle it as appropriate.
+
+```
+- 20 Dec 2026. Main task
+  - Sub bullet 1
+  - [ ] Sub task
+    - Sub task's sub bullet
+  - Sub bullet 2
+```
+
+Avoid code showing personal data, i.e. prefer synthetic TODOs for testing.
+Clean up unnecessary files, config, code, etc.
+Deploy. Don't commit or push yet.
+
+<!-- agy --conversation=367ead44-174d-4c19-932c-a8fa6ec72be8 -->
+
 ## TODO conflict comparison and deployment improvements, 18 Dec 2026
 
 <!--

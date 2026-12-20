@@ -22,6 +22,7 @@ const recoveryDrafts = {};
 let newTask = null;             // {section, state, pre, result, at, from}: the task being added, open at the top of its list (key NEW)
 const NEW = 'new';
 const showMore = {};
+const expandedDoneSubtasks = new Set();  // parent key -> show its completed/skipped subtasks inline in Open view
 let filters = { state: 'open', tag: '', at: '' }, sort = 'manual', query = '', archive = { q: '', items: [] };
 const registration = navigator.serviceWorker?.register('/todo/sw.js', { type: 'module' }).catch(() => null);
 if (location.protocol === 'https:') $('home-link').href = `https://${location.hostname}/`;
@@ -62,9 +63,20 @@ function openTask(key) {
   if (!item) { toast('That task is not in @todo.md now'); return go('#/queue'); }
   openKey = selectedKey = keyOf(item);
   openHow = 'link';
+  const parent = item.parent ? items.find((i) => keyOf(i) === item.parent) : null;
+  // A finished subtask under an open parent opens right in context beneath its parent.
+  if (parent && isOpen(parent) && !isDeferred(parent, today()) && !parent.expired && (item.state === 'x' || item.skip)) {
+    expandedDoneSubtasks.add(keyOf(parent));
+    filters = { state: 'open', tag: '', at: '' };
+    history.replaceState(null, '', `#/${parent.section}`);
+    render();
+    requestAnimationFrame(() => focusTask(openKey, true));
+    return;
+  }
   // Open its list in the state that shows it.
   const state = item.expired ? 'expired' : item.skip ? 'skipped' : item.state === 'x' ? 'completed'
-    : isDeferred(item, today()) ? 'deferred' : item.section === 'done' && item.state === '.' ? 'partial' : 'open';
+    : isDeferred(item, today()) ? 'deferred' : item.section === 'done' && item.state === '.' ? 'partial'
+    : item.section === 'done' ? (parent?.skip ? 'skipped' : 'completed') : 'open';
   const view = item.section === 'done' ? 'queue' : item.section;
   filters = { state, tag: '', at: '' };
   history.replaceState(null, '', `#/${view}${state === 'open' ? '' : '?s=' + state}`);
@@ -95,10 +107,18 @@ function act(type, item, extra = {}, label) {
       const old = keyOf(item);
       item.id = newId();
       if (ghosts.has(old)) { ghosts.set(item.id, ghosts.get(old)); ghosts.delete(old); }
+      for (const g of ghosts.values()) {
+        if (g.afterKey === old) g.afterKey = item.id;
+        if (g.fromParent === old) g.fromParent = item.id;
+      }
       if (drafts[old] != null) { drafts[item.id] = drafts[old]; delete drafts[old]; }
       if (openKey === old) openKey = item.id;
       if (opened?.key === old) opened.key = item.id;
       if (selectedKey === old) selectedKey = item.id;
+      if (expandedDoneSubtasks.has(old)) { expandedDoneSubtasks.delete(old); expandedDoneSubtasks.add(item.id); }
+      if (newTask?.parent === old) newTask.parent = item.id;
+      if (newTask?.after === old) newTask.after = item.id;
+      for (const child of items) if (child.parent === old) child.parent = item.id;
     }
     op.task = { ...ref(item, local.state?.rev), id: item.id };
   }
@@ -137,14 +157,21 @@ async function undo(target) {
   toast('Undone');
 }
 
+function clearGhost(key) {
+  ghosts.delete(key);
+  for (const [k, g] of ghosts) if (g.fromParent === key) ghosts.delete(k);
+}
+
 // Finishing, skipping or reopening never moves a task on screen: it stays where it was (a "ghost") until the
 // view changes, the page reloads or Clear completed.
 function complete(item) {
   const key = keyOf(item);
   const finished = item.state === 'x' || item.skip;
-  rememberGhost(item);
+  rememberGhost(item, !finished);
   if (finished) {
-    const ghost = ghosts.get(item.id || key);
+    const gKey = item.id || key;
+    for (const [k, g] of ghosts) if (g.fromParent === gKey) ghosts.delete(k);
+    const ghost = ghosts.get(gKey);
     const spot = ghost?.moved && spotOf(item);  // you dragged it while done: it reopens where you put it
     // Unchecking right after checking goes back to the state it had (Started stays Started): a quiet undo.
     const back = item.id && lastChange.get(item.id)?.prev;
@@ -161,23 +188,37 @@ function setState(item, to) {
   if (item.isNew) return change(item, 'state', { to });
   if (to === 'x') {
     // Done means done, even for a skipped task (complete() alone would toggle it back to to-do).
-    if (item.skip) { rememberGhost(item); act('unskip', item, {}); act('state', item, { to: 'x' }, 'Done'); buzz(); return; }
+    if (item.skip) { rememberGhost(item, true); act('unskip', item, {}); act('state', item, { to: 'x' }, 'Done'); buzz(); return; }
     return complete(item);
   }
-  rememberGhost(item);
+  rememberGhost(item, false);
+  for (const [k, g] of ghosts) if (g.fromParent === (item.id || keyOf(item))) ghosts.delete(k);
   if (item.skip) return act('unskip', item, {}, 'Back to to-do');
   act('state', item, { to, after_key: ghosts.get(item.id || keyOf(item))?.afterKey },
     { ' ': item.state === 'x' ? 'Reopened' : 'To do', '>': 'Started', '.': 'Partly done' }[to]);
 }
 
-function rememberGhost(item) {
+function rememberGhost(item, finishing = true) {
   const key = item.id || keyOf(item);
   if (ghosts.has(key)) return;
   const row = document.querySelector(`.task[data-key="${CSS.escape(keyOf(item))}"]`);
   if (!row) return;
   let prev = row.previousElementSibling;
   while (prev && prev.classList.contains('ghost')) prev = prev.previousElementSibling;
-  ghosts.set(key, { afterKey: prev?.dataset.key ?? null, view: currentView(), list: row.parentElement?.dataset.list ?? '' });
+  const view = currentView(), list = row.parentElement?.dataset.list ?? '';
+  ghosts.set(key, { afterKey: prev?.dataset.key ?? null, view, list });
+  // When a parent task is completed/skipped, keep its visible subtasks in place below it so the list never jumps.
+  if (finishing && !item.parent) {
+    let lastKey = key, next = row.nextElementSibling;
+    while (next && next.classList.contains('subtask')) {
+      const subKey = next.dataset.key;
+      if (subKey && subKey !== NEW && !ghosts.has(subKey)) {
+        ghosts.set(subKey, { afterKey: lastKey, view, list, fromParent: key });
+      }
+      if (subKey) lastKey = subKey;
+      next = next.nextElementSibling;
+    }
+  }
 }
 
 const currentView = () => (query ? 'search' : route().view);
@@ -335,8 +376,20 @@ function pill(text, cls = '', title = '') {
   return node;
 }
 
-function metaPills(item, t) {
+function parentLinkPill(item) {
+  const title = displayText({ text: item.parent_text || '' });
+  const label = title.length > 40 ? title.slice(0, 38) + '…' : title;
+  if (item.parent_note) return pill(`↳ ${label}`, 'parent-pill', `Under: ${title}`);
+  const a = element('a', `↳ ${label}`, 'pill parent-pill');
+  a.href = `#/t/${encodeURIComponent(item.parent)}`;
+  a.title = `Subtask of: ${title}`;
+  a.onclick = (e) => e.stopPropagation();
+  return a;
+}
+
+function metaPills(item, t, { standalone = false, showSubToggle = false } = {}) {
   const meta = element('div', undefined, 'meta');
+  if (standalone && item.parent) meta.append(parentLinkPill(item));
   if (item.priority != null) meta.append(pill(`P${item.priority}`, item.priority <= 1 ? `p${item.priority}` : '', 'Audit-suggested priority'));
   const finished = item.state === 'x' || !!item.skip;
   if (item.by && finished) meta.append(pill(`By ${relDay(item.by, t)}${item.estimated ? '?' : ''}`, 'est'));
@@ -354,8 +407,32 @@ function metaPills(item, t) {
   if (item.state === '>') meta.append(pill('Started'));
   if (item.state === '.') meta.append(pill('Partly done'));
   if (item.expired) meta.append(pill('Expired', '', 'Optional idea older than 10 days'));
-  if (isDeferred(item, t)) meta.append(pill(`Starts ${relDay(item.captured, t)}`, 'on', 'Deferred: shows in its list from this date'));
+  const deferDate = item.captured || (item.parent && items.find((i) => keyOf(i) === item.parent)?.captured);
+  if (isDeferred(item, t) && deferDate) meta.append(pill(`Starts ${relDay(deferDate, t)}`, 'on', 'Deferred: shows in its list from this date'));
   else if (item.captured && !item.by && !item.on && !finished) meta.append(element('span', relDay(item.captured, t)));
+  if (!item.parent && showSubToggle) {
+    const pKey = keyOf(item);
+    const subs = items.filter((i) => i.parent === pKey);
+    const doneSubs = subs.filter((s) => s.state === 'x' || !!s.skip);
+    if (doneSubs.length) {
+      const exp = expandedDoneSubtasks.has(pKey);
+      const nDone = doneSubs.filter((s) => s.state === 'x' && !s.skip).length;
+      const nSkip = doneSubs.length - nDone;
+      const detail = [nDone && `${nDone} completed`, nSkip && `${nSkip} skipped`].filter(Boolean).join(', ');
+      const btn = element('button', exp ? `Hide ${doneSubs.length} finished ▴` : `${doneSubs.length} finished ▾`, 'pill subtasks-toggle');
+      btn.type = 'button';
+      btn.setAttribute('aria-expanded', String(exp));
+      btn.title = `${detail} — click to ${exp ? 'hide' : 'show'}`;
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (expandedDoneSubtasks.has(pKey)) expandedDoneSubtasks.delete(pKey);
+        else expandedDoneSubtasks.add(pKey);
+        track('subtasks-toggle', { task: item.id, open: !exp, n: doneSubs.length, how: how() });
+        render();
+      };
+      meta.append(btn);
+    }
+  }
   if (item.done && route().view === 'search') meta.append(pill(`Done ${relDay(item.done, t)}`));
   if (item.archive) meta.append(pill('Archive'));
   if (item.pending) meta.append(pill('Saving', 'pending', 'Saved on this device; syncing'));
@@ -368,6 +445,9 @@ const ICONS = {
   trash: '<path d="M4 6h12M8 6V4h4v2M5.5 6l.8 10h7.4l.8-10M8.5 9v4.5M11.5 9v4.5"/>',
   top: '<path d="M5 4h10M10 16V8M6.5 11.5 10 8l3.5 3.5"/>',
   move: '<path d="M4 10h11M11 6l4 4-4 4"/>',
+  subtask: '<path d="M5 4v7h9M11 8l3 3-3 3M14 5h3M15.5 3.5v3"/>',
+  indent: '<path d="M4 5h12M9 10h7M9 15h7M4 8.5l3 3-3 3"/>',
+  outdent: '<path d="M4 5h12M9 10h7M9 15h7M7 8.5l-3 3 3 3"/>',
   keep: '<path d="M6 3h8v14l-4-3-4 3z"/>',
   collapse: '<path d="m5 12.5 5-5 5 5"/>',
 };
@@ -381,16 +461,16 @@ function iconButton(name, label, fn, cls = '') {
   return btn;
 }
 
-function taskRow(item, { ghost = false, draggable = false } = {}) {
+function taskRow(item, { ghost = false, draggable = false, indented = false, standalone = false, showSubToggle = false } = {}) {
   const t = today();
   const key = keyOf(item);
-  const row = element('li', undefined, 'task');
+  const row = element('li', undefined, 'task' + (indented ? ' subtask' : ''));
   row.dataset.key = key;
   row.dataset.state = item.state ?? '';
   row.tabIndex = -1;
   row.setAttribute('aria-selected', String(selectedKey === key));
   const finished = item.state === 'x' || !!item.skip;
-  if (ghost && finished) row.classList.add('ghost');
+  if (ghost && (finished || item.__parentGhost)) row.classList.add('ghost');
   if (item.skip) row.classList.add('skipped');
   if (item.expired) row.classList.add('expired');
   const open = (openKey === key || item.isNew) && !item.archive;
@@ -408,7 +488,7 @@ function taskRow(item, { ghost = false, draggable = false } = {}) {
     const text = element('div', undefined, 'text');
     text.append(inline(displayText(item)));
     main.onclick = (e) => { if (!e.target.closest('a, button, input, textarea, select')) toggleOpen(key); };
-    main.append(text, metaPills(item, t));
+    main.append(text, metaPills(item, t, { standalone, showSubToggle }));
     if (item.body?.trim()) {
       const body = element('div', undefined, 'body');
       body.append(decorate(markdown(linkify(source({ ...item, text: '' }).replace(/^\n/, '')))));
@@ -419,8 +499,8 @@ function taskRow(item, { ghost = false, draggable = false } = {}) {
   if (draggable && !open) {
     const handle = element('button', undefined, 'handle');
     handle.type = 'button';
-    handle.ariaLabel = 'Reorder (or Alt+↑/↓)';
-    handle.title = 'Drag to reorder';
+    handle.ariaLabel = 'Reorder (or Alt+↑/↓; Alt+←/→ promotes or indents)';
+    handle.title = 'Drag to reorder (pull left/right to promote or indent)';
     handle.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.3"/><circle cx="10.5" cy="3.5" r="1.3"/><circle cx="5.5" cy="8" r="1.3"/><circle cx="10.5" cy="8" r="1.3"/><circle cx="5.5" cy="12.5" r="1.3"/><circle cx="10.5" cy="12.5" r="1.3"/></svg>';
     handle.addEventListener('pointerdown', (e) => startDrag(e, row, item));
     row.append(handle);
@@ -493,13 +573,20 @@ function restoreDrafts() {
   else if (saved.open && drafts[saved.open] != null) openKey = editingKey = saved.open;
 }
 
-// Adding opens an empty task at the top of Queue (or Inbox), with room to write details: Enter is a new line.
-function openNew(section, text = '', from = how()) {
-  section ||= route().view === 'inbox' ? 'inbox' : 'queue';
+// Adding opens an empty task at the top of Queue (or Inbox), or indented beneath `parentItem` as a subtask.
+function openNew(section, text = '', from = how(), parentItem = null, afterItem = null) {
   if (openKey && openKey !== NEW) commitDraft(openKey);
-  if (!newTask) track('add-open', { section, from });
-  newTask ??= { section, state: ' ', pre: '', result: '', at: Date.now(), from };
-  newTask.section = section;
+  const topParent = parentItem ? (parentItem.parent ? items.find((i) => keyOf(i) === parentItem.parent) : parentItem) : null;
+  const afterSub = parentItem?.parent && !afterItem ? parentItem : afterItem;
+  section = topParent ? topParent.section : (section || (route().view === 'inbox' ? 'inbox' : 'queue'));
+  if (!newTask || !!newTask.parent !== !!topParent || (topParent && newTask.parent !== keyOf(topParent))) {
+    track('add-open', { section, subtask: !!topParent, from });
+    newTask = { section, state: ' ', pre: '', result: '', at: Date.now(), from,
+      ...(topParent ? { parent: keyOf(topParent), after: afterSub ? keyOf(afterSub) : null } : {}) };
+  } else {
+    newTask.section = section;
+    if (topParent) newTask.after = afterSub ? keyOf(afterSub) : null;
+  }
   if (text || drafts[NEW] == null) drafts[NEW] = text;
   openKey = editingKey = selectedKey = NEW;
   query = '';
@@ -530,35 +617,42 @@ function cancelNew() {
 // in one `add` (a Done task also sends its completion). It then collapses, ready for the next one.
 function newItem(section) {
   const text = setResult(newTask.pre + (drafts[NEW] ?? '').split('\n')[0], newTask.result);
-  return { isNew: true, id: NEW, fp: NEW, text, body: '', section, state: newTask.state, ...parseMeta(text) };
+  const p = newTask.parent && items.find((i) => keyOf(i) === newTask.parent);
+  return { isNew: true, id: NEW, fp: NEW, text, body: '', section: p?.section || section, state: newTask.state,
+    ...(p ? { parent: keyOf(p), parent_text: p.text, indent: (p.indent ?? 2) + 2 } : {}), ...parseMeta(text) };
 }
 
 function submitNew() {
   const draft = (drafts[NEW] ?? '').replace(/\s+$/, '').replace(/^\s*\n/, '');
   if (!draft.trim() || !newTask) return cancelNew();
   const { section, state, pre, result } = newTask;
+  const parent = newTask.parent && items.find((i) => keyOf(i) === newTask.parent);
+  const afterItem = newTask.after && items.find((i) => keyOf(i) === newTask.after);
   const [first, ...details] = draft.split('\n');
-  const text = withCaptureDate([setResult(pre + first.trim(), result), ...details].join('\n'), today());
+  const raw = [setResult(pre + first.trim(), result), ...details].join('\n');
+  const text = parent ? raw : withCaptureDate(raw, today());
   const id = newId();
   const time = new Date().toISOString();
-  const op = { id: opId(), type: 'add', time, new: { id, text, section, ...(state === '>' || state === '.' ? { state } : {}) } };
+  const targetSection = parent ? parent.section : section;
+  const op = { id: opId(), type: 'add', time, new: { id, text, section: targetSection,
+    ...(parent ? { parent: ref(parent, local.state?.rev), ...(afterItem ? { after: ref(afterItem, local.state?.rev) } : {}) } : {}),
+    ...(state === '>' || state === '.' || (parent && state === 'x') ? { state } : {}) } };
   const ops = [op];
-  // Done is a completion after the add, so the task goes to today's Done log like any other. It stays on screen,
-  // struck through, until the view changes.
+  // Done on a main task is a completion after the add, so it goes to today's Done log; a done subtask stays under its parent.
   if (state === 'x') {
-    ops.push({ id: opId(), type: 'state', time, to: 'x', task: { id, fp: id, text: text.split('\n')[0], base: local.state?.rev } });
-    ghosts.set(id, { afterKey: null, view: section, list: '' });
+    if (!parent) ops.push({ id: opId(), type: 'state', time, to: 'x', task: { id, fp: id, text: text.split('\n')[0], base: local.state?.rev } });
+    ghosts.set(id, { afterKey: parent ? keyOf(afterItem || parent) : null, view: targetSection, list: '' });
   }
   const meta = parseMeta(text);
-  track('add', { op: op.id, task: id, section, state, ms: Date.now() - newTask.at, from: newTask.from, how: how(), lines: details.length + 1,
+  track('add', { op: op.id, task: id, section: targetSection, subtask: !!parent, state, ms: Date.now() - newTask.at, from: newTask.from, how: how(), lines: details.length + 1,
     chars: draft.length, date: meta.on ? 'on' : meta.by ? 'by' : '', priority: meta.priority ?? null, mentions: meta.mentions?.length || 0, result: !!result });
   newTask = null;
   delete drafts[NEW];
   openKey = editingKey = undefined;
   selectedKey = id;
   void save((state) => ({ ...state, outbox: [...state.outbox, ...ops],
-    undo: [...state.undo, { op: op.id, task: id, label: 'Added', time: Date.now() }].slice(-20) }));
-  toast('Added', op.id);
+    undo: [...state.undo, { op: op.id, task: id, label: parent ? 'Added subtask' : 'Added', time: Date.now() }].slice(-20) }));
+  toast(parent ? 'Subtask added' : 'Added', op.id);
   requestAnimationFrame(() => focusTask(id));
 }
 
@@ -760,14 +854,19 @@ function mentionControls(item) {
 function panel(item) {
   const key = keyOf(item);
   const nodes = [];
+  if (item.parent) {
+    const crumb = element('div', undefined, 'subtask-crumb');
+    crumb.append(parentLinkPill(item));
+    nodes.push(crumb);
+  }
   if (editingKey === key || drafts[key] != null) {
     const area = element('textarea', undefined, 'edit');
     area.value = drafts[key] ?? editable(item);
     area.dataset.field = 'text';
     area.autocomplete = 'off';
     area.ariaLabel = 'Task. First line is the task; lines below are details. Enter adds a line; Save, Ctrl+Enter or clicking elsewhere saves; Esc cancels.';
-    area.placeholder = item.isNew ? 'What needs doing? Details on the lines below.' : '';
-    area.rows = item.isNew ? 3 : 1;
+    area.placeholder = item.isNew ? (item.parent ? 'Subtask… Details on the lines below.' : 'What needs doing? Details on the lines below.') : '';
+    area.rows = item.isNew ? (item.parent ? 2 : 3) : 1;
     area.spellcheck = true;
     area.enterKeyHint = 'enter';
     area.addEventListener('input', () => { drafts[key] = area.value; persistDrafts(); });
@@ -798,7 +897,7 @@ function panel(item) {
     actions.append(saveBtn, cancelBtn);
     // These buttons leave the focus in the box, so no blur-save runs before their own click.
     actions.addEventListener('mousedown', (e) => e.preventDefault());
-    if (item.isNew) actions.append(segmented('Add to', [['queue', 'Queue'], ['inbox', 'Inbox']], item.section, (s) => {
+    if (item.isNew && !item.parent) actions.append(segmented('Add to', [['queue', 'Queue'], ['inbox', 'Inbox']], item.section, (s) => {
       newTask.section = s;
       persistDrafts();
       history.pushState(null, '', `#/${s}`);
@@ -852,6 +951,20 @@ function panel(item) {
   nodes.push(grid);
   if (item.isNew) return nodes;
   const tools = element('div', undefined, 'tools');
+  if (isOpen(item) && item.section !== 'suggested') {
+    const addSub = iconButton('subtask', 'Subtask', () => { commitDraft(key); openNew(item.section, '', how(), item); });
+    addSub.title = 'Add a subtask (Shift+N)';
+    tools.append(addSub);
+    if (item.parent) {
+      const promote = iconButton('outdent', 'Promote', () => { commitDraft(key); promoteTask(item); });
+      promote.title = 'Promote to main task (Alt+←)';
+      tools.append(promote);
+    } else if (canIndent(item)) {
+      const indentBtn = iconButton('indent', 'Indent', () => { commitDraft(key); indentTask(item); });
+      indentBtn.title = 'Make subtask of task above (Alt+→)';
+      tools.append(indentBtn);
+    }
+  }
   if ((isOpen(item) || ghosts.has(keyOf(item))) && item.section !== 'suggested') tools.append(iconButton('top', 'Top', () => { commitDraft(key); toTop(item); }));
   if (isOpen(item) && item.section !== 'suggested') {
     if (item.section === 'inbox') tools.append(iconButton('move', 'To Queue', () => change(item, 'move', { section: 'queue' }, 'Moved to Queue'), 'primary'));
@@ -1018,34 +1131,126 @@ function stepTo(item, dir) {
   return STEPS[STEPS.indexOf(item.state) + dir];
 }
 
+const itemOfRow = (r) => r && (items.find((i) => keyOf(i) === r.dataset.key) ?? (ghosts.has(r.dataset.key) && items.find((i) => i.id === r.dataset.key)));
+
+function prevMainAbove(item) {
+  if (item.parent || !isOpen(item) || items.some((i) => i.parent === keyOf(item))) return null;
+  const row = document.querySelector(`#content .task[data-key="${CSS.escape(keyOf(item))}"]`);
+  if (row?.parentElement) {
+    for (let prev = row.previousElementSibling; prev; prev = prev.previousElementSibling) {
+      if (prev.classList.contains('ghost')) continue;
+      const it = itemOfRow(prev);
+      if (it && isOpen(it)) return it.parent ? items.find((x) => keyOf(x) === it.parent) : it;
+    }
+    return null;
+  }
+  const idx = items.indexOf(item);
+  for (let i = idx - 1; i >= 0; i--) {
+    const it = items[i];
+    if (!it.parent && it.section === item.section && isOpen(it)) return it;
+  }
+  return null;
+}
+
+const canIndent = (item) => !!prevMainAbove(item);
+
+function indentTask(item) {
+  if (items.some((i) => i.parent === keyOf(item))) return toast('Promote its subtasks first');
+  const p = prevMainAbove(item);
+  if (!p) return toast('No task above to nest under');
+  clearGhost(keyOf(item));
+  act('move', item, { section: p.section, parent: ref(p, local.state?.rev) }, 'Made subtask');
+  requestAnimationFrame(() => focusTask(keyOf(item)));
+}
+
+function promoteTask(item) {
+  if (!item.parent) return;
+  const p = items.find((i) => keyOf(i) === item.parent);
+  clearGhost(keyOf(item));
+  act('move', item, { section: p?.section || item.section, ...(p ? { after: ref(p, local.state?.rev) } : {}) }, 'Promoted to task');
+  requestAnimationFrame(() => focusTask(keyOf(item)));
+}
+
 function startDrag(e, row, item) {
   e.preventDefault();
   const list = row.parentElement;
-  const siblings = () => [...list.querySelectorAll('.task')].filter((r) => r !== row);
-  const startY = e.clientY;
-  let target = null;
-  row.classList.add('dragging');
+  const k = keyOf(item);
+  const hasKids = !item.parent && items.some((i) => i.parent === k);
+  const kidRows = hasKids ? [...list.querySelectorAll('.task')].filter((r) => itemOfRow(r)?.parent === k) : [];
+  const moving = [row, ...kidRows];
+  const movingSet = new Set(moving);
+  const allOther = () => [...list.querySelectorAll('.task')].filter((r) => !movingSet.has(r));
+  const siblings = () => hasKids ? allOther().filter((r) => !r.classList.contains('subtask')) : allOther();
+  const startX = e.clientX, startY = e.clientY;
+  let target = null, asSubOf = null;
+  for (const m of moving) m.classList.add('dragging');
   row.setPointerCapture(e.pointerId);
+  const clearDrop = () => {
+    for (const r of list.querySelectorAll('.task')) r.classList.remove('drop-before', 'drop-after', 'drop-sub');
+  };
   const move = (ev) => {
-    row.style.translate = `0 ${ev.clientY - startY}px`;
+    const dx = ev.clientX - startX, dy = ev.clientY - startY;
+    const xShift = isOpen(item) && !hasKids ? Math.max(-28, Math.min(28, dx * 0.35)) : 0;
+    for (const m of moving) m.style.translate = `${xShift}px ${dy}px`;
+    clearDrop();
+    const rows = siblings();
     target = null;
-    for (const r of siblings()) {
-      r.classList.remove('drop-before');
+    for (const r of rows) {
       const box = r.getBoundingClientRect();
       if (!target && ev.clientY < box.top + box.height / 2) target = r;
     }
-    target?.classList.add('drop-before');
+    const idx = target ? rows.indexOf(target) : rows.length;
+    const aboveItem = idx > 0 ? itemOfRow(rows[idx - 1]) : null;
+    const belowItem = target ? itemOfRow(target) : null;
+    const aboveMain = aboveItem && (aboveItem.parent ? items.find((i) => keyOf(i) === aboveItem.parent) : aboveItem);
+    if (!isOpen(item) || hasKids || !aboveMain || !isOpen(aboveMain)) asSubOf = null;
+    else if (belowItem?.parent && belowItem.parent === keyOf(aboveMain)) asSubOf = aboveMain;
+    else if (dx <= -28) asSubOf = null;
+    else if (dx >= 28) asSubOf = aboveMain;
+    else asSubOf = item.parent ? aboveMain : null;
+    const markRow = target || rows.at(-1);
+    if (markRow) {
+      markRow.classList.add(target ? 'drop-before' : 'drop-after');
+      if (asSubOf) markRow.classList.add('drop-sub');
+    }
     if (ev.clientY < 80) scrollBy(0, -12);
     if (ev.clientY > innerHeight - 120) scrollBy(0, 12);
   };
   const up = () => {
     row.removeEventListener('pointermove', move);
-    row.classList.remove('dragging');
-    row.style.translate = '';
-    for (const r of siblings()) r.classList.remove('drop-before');
-    if (target === row.nextElementSibling || (!target && !row.nextElementSibling)) return;
+    for (const m of moving) { m.classList.remove('dragging'); m.style.translate = ''; }
+    clearDrop();
     const rows = siblings();
-    as('drag', () => place(item, rows, target ? rows.indexOf(target) : rows.length));
+    const idx = target ? rows.indexOf(target) : rows.length;
+    if (!isOpen(item)) {
+      if (target === row.nextElementSibling || (!target && !row.nextElementSibling)) return;
+      as('drag', () => place(item, rows, idx));
+      return;
+    }
+    if (asSubOf) {
+      const pKey = keyOf(asSubOf);
+      const belowItem = target ? itemOfRow(target) : null;
+      const aboveItem = idx > 0 ? itemOfRow(rows[idx - 1]) : null;
+      const beforeSub = belowItem && !target.classList.contains('ghost') && belowItem.parent === pKey ? belowItem : null;
+      const afterSub = !beforeSub && aboveItem && !rows[idx - 1].classList.contains('ghost') && aboveItem.parent === pKey ? aboveItem : null;
+      if (item.parent === pKey && (target === row.nextElementSibling || (!target && !row.nextElementSibling))) return;
+      ghosts.delete(k);
+      as('drag', () => act('move', item, {
+        section: asSubOf.section, parent: ref(asSubOf, local.state?.rev),
+        ...(beforeSub ? { before: ref(beforeSub, local.state?.rev) } : afterSub ? { after: ref(afterSub, local.state?.rev) } : !beforeSub && !afterSub && aboveItem === asSubOf ? { at: 'top' } : {}),
+      }, item.parent ? 'Moved' : 'Made subtask'));
+      return;
+    }
+    const afterMoving = moving.at(-1)?.nextElementSibling ?? null;
+    if (!item.parent && target === afterMoving) return;
+    const realMain = (r) => { const it = !r.classList.contains('ghost') && itemOfRow(r); return it && !it.parent ? it : null; };
+    const beforeMain = rows.slice(idx).map(realMain).find(Boolean);
+    const afterMain = !beforeMain && rows.slice(0, idx).map(realMain).findLast(Boolean);
+    ghosts.delete(k);
+    as('drag', () => act('move', item, {
+      section: item.section,
+      ...(beforeMain ? { before: ref(beforeMain, local.state?.rev) } : afterMain ? { after: ref(afterMain, local.state?.rev) } : {}),
+    }, item.parent ? 'Promoted to task' : 'Moved'));
   };
   row.addEventListener('pointermove', move);
   row.addEventListener('pointerup', up, { once: true });
@@ -1076,21 +1281,75 @@ function moveAmong(item, rows, at, section = item.section) {
   moveRelative(item, before ? { before } : after ? { after } : {}, section);
 }
 
-// Where a row sits on screen, as place() takes it.
+// Where a row sits on screen among its peers (main tasks among main tasks, subtasks among subtasks).
 function spotOf(item) {
   const row = document.querySelector(`#content .task[data-key="${CSS.escape(keyOf(item))}"]`);
   if (!row) return;
-  const all = [...row.parentElement.querySelectorAll('.task')];
-  return [all.filter((r) => r !== row), all.indexOf(row)];
+  const peers = item.parent
+    ? [...row.parentElement.querySelectorAll('.task')].filter((r) => r === row || itemOfRow(r)?.parent === item.parent)
+    : [...row.parentElement.querySelectorAll('.task:not(.subtask)')];
+  return [peers.filter((r) => r !== row), peers.indexOf(row)];
+}
+
+function stepVertical(item, delta) {
+  const row = document.querySelector(`#content .task[data-key="${CSS.escape(keyOf(item))}"]`);
+  if (!row?.parentElement) return;
+  if (!isOpen(item)) {
+    const key = keyOf(item);
+    const ghost = ghosts.get(key);
+    if (!ghost) return;
+    const [peers, index] = spotOf(item);
+    const at = index + delta;
+    if (index < 0 || at < 0 || at > peers.length) return;
+    let afterKey = null;
+    if (at === 0) {
+      if (item.parent) afterKey = item.parent;
+      else afterKey = peers[0]?.previousElementSibling?.dataset.key ?? null;
+    } else {
+      let anchor = peers[at - 1];
+      if (!item.parent) while (anchor.nextElementSibling?.classList.contains('subtask')) anchor = anchor.nextElementSibling;
+      afterKey = anchor?.dataset.key ?? null;
+    }
+    ghosts.delete(key);
+    ghosts.set(key, { ...ghost, afterKey, moved: true });
+    render();
+    focusTask(key);
+    toast('Moved');
+    return;
+  }
+  if (item.parent) {
+    const p = items.find((i) => keyOf(i) === item.parent);
+    if (!p) return;
+    const sibs = [...row.parentElement.querySelectorAll('.task:not(.ghost)')].map(itemOfRow).filter((i) => i && i.parent === item.parent);
+    const idx = sibs.indexOf(item), targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= sibs.length) return;
+    ghosts.delete(keyOf(item));
+    act('move', item, {
+      section: p.section, parent: ref(p, local.state?.rev),
+      ...(delta < 0 ? { before: ref(sibs[targetIdx], local.state?.rev) } : { after: ref(sibs[targetIdx], local.state?.rev) }),
+    }, 'Moved');
+    requestAnimationFrame(() => focusTask(keyOf(item)));
+    return;
+  }
+  const mains = [...row.parentElement.querySelectorAll('.task:not(.ghost)')].map(itemOfRow).filter((i) => i && !i.parent);
+  const idx = mains.indexOf(item), targetIdx = idx + delta;
+  if (idx < 0 || targetIdx < 0 || targetIdx >= mains.length) return;
+  moveRelative(item, delta < 0 ? { before: mains[targetIdx] } : { after: mains[targetIdx] });
+  requestAnimationFrame(() => focusTask(keyOf(item)));
 }
 
 function toTop(item) {
   if (!isOpen(item)) return place(item, [], 0);
-  ghosts.delete(keyOf(item));
+  clearGhost(keyOf(item));
+  if (item.parent) {
+    const p = items.find((i) => keyOf(i) === item.parent);
+    if (p) return act('move', item, { section: p.section, parent: ref(p, local.state?.rev), at: 'top' }, 'Moved to top of subtasks');
+  }
   act('move', item, { section: item.section }, 'Moved to top');
 }
 
 function moveRelative(item, { before, after }, section = item.section) {
+  clearGhost(keyOf(item));
   const extra = { section };
   if (before) extra.before = ref(before, local.state?.rev);
   else if (after) extra.after = ref(after, local.state?.rev);
@@ -1101,9 +1360,9 @@ function moveRelative(item, { before, after }, section = item.section) {
 
 $('add').onclick = () => openNew(undefined, '', 'button');
 
-// The task being added, open at the top of its list.
+// The main task being added, open at the top of its list (subtask drafts render indented under their parent instead).
 function newRow(view) {
-  if (!newTask || newTask.section !== view) return null;
+  if (!newTask || newTask.parent || newTask.section !== view) return null;
   return taskRow(newItem(view));
 }
 
@@ -1131,9 +1390,30 @@ function section(title, count, extra) {
   return h;
 }
 
+function appendRows(ul, rows, opts = {}) {
+  let activeParent = null;
+  const hasAfter = newTask?.parent && newTask.after && rows.some((r) => keyOf(r) === newTask.after);
+  for (const item of rows) {
+    const k = keyOf(item);
+    if (!item.parent) {
+      activeParent = opts.flat ? null : k;
+      ul.append(taskRow(item, { ...opts, ghost: !!item.__ghost, indented: false, standalone: false }));
+      if (!opts.flat && newTask?.parent === k && !hasAfter) {
+        ul.append(taskRow(newItem(item.section), { indented: true }));
+      }
+    } else {
+      const underParent = !opts.flat && item.parent === activeParent;
+      ul.append(taskRow(item, { ...opts, ghost: !!item.__ghost, indented: underParent, standalone: !underParent }));
+      if (!opts.flat && newTask?.parent === item.parent && newTask.after === k) {
+        ul.append(taskRow(newItem(item.section), { indented: underParent }));
+      }
+    }
+  }
+}
+
 function list(rows, opts = {}) {
   const ul = element('ul', undefined, 'tasks');
-  for (const item of rows) ul.append(taskRow(item, opts));
+  appendRows(ul, rows, opts);
   return ul;
 }
 
@@ -1152,7 +1432,7 @@ function withGhosts(rows, view, list = '') {
     const at = out.findIndex((i) => i === item);
     if (at >= 0) out.splice(at, 1);  // it is still in this list: keep it where it was, not where it moved to
     const after = ghost.afterKey ? out.findIndex((i) => keyOf(i) === ghost.afterKey) + 1 : 0;
-    out.splice(after > 0 ? after : 0, 0, { ...item, __ghost: true });
+    out.splice(after > 0 ? after : 0, 0, { ...item, __ghost: true, __parentGhost: !!ghost.fromParent });
   }
   return out;
 }
@@ -1160,7 +1440,7 @@ function withGhosts(rows, view, list = '') {
 function listWithGhosts(rows, view, opts = {}) {
   const ul = element('ul', undefined, 'tasks');
   ul.dataset.list = opts.list || '';
-  for (const item of withGhosts(rows, view, opts.list || '')) ul.append(taskRow(item, { ...opts, ghost: !!item.__ghost }));
+  appendRows(ul, withGhosts(rows, view, opts.list || ''), opts);
   return ul;
 }
 
@@ -1211,8 +1491,8 @@ function toolbar(view, rows) {
     if (key === 'state') history.replaceState(null, '', `#/${view}${value === 'open' ? '' : '?s=' + value}`);
     ghosts.clear(); render();
   };
-  // Inbox items leave Inbox when they are done, skipped or expire, so those states only make sense in Queue.
-  const states = view === 'inbox' ? STATES.filter(([s]) => !['expired', 'skipped', 'completed'].includes(s)) : STATES;
+  // Inbox never expires; finished subtasks stay under their Inbox parent, so Skipped and Completed work in Inbox too.
+  const states = view === 'inbox' ? STATES.filter(([s]) => s !== 'expired') : STATES;
   bar.append(dropdown('State', states, filters.state, (v) => set('state', v), filters.state !== 'open'));
   for (const [key, mark, of] of [['tag', '#', (i) => i.tags || []], ['at', '@', (i) => i.mentions || i.agents || []]]) {
     const n = {};
@@ -1241,14 +1521,33 @@ function renderList(view, t) {
   const pool = items.filter((i) => here(i) && i.state !== null && inState(i, state, t));
   toolbar(view, pool);
   const rows = filterSort(pool, { tag, at, sort });
-  const listed = rows.filter((i) => i.section !== 'done');
+  let listed = rows.filter((i) => i.section !== 'done');
+  if (sort === 'manual' && state === 'open') {
+    const expanded = [], seen = new Set();
+    for (const i of listed) {
+      if (seen.has(i)) continue;
+      expanded.push(i);
+      seen.add(i);
+      const pk = !i.parent && keyOf(i);
+      if (pk && expandedDoneSubtasks.has(pk)) {
+        for (const sub of filterSort(items.filter((c) => c.parent === pk), { tag, at, sort: 'manual' })) {
+          if (!seen.has(sub)) { expanded.push(sub); seen.add(sub); }
+        }
+      }
+    }
+    listed = expanded;
+  }
   const logged = rows.filter((i) => i.section === 'done');
   const title = state === 'open' ? { queue: 'Queue', inbox: 'Inbox' }[view] : STATES.find(([s]) => s === state)[1];
   frag.append(section(title, rows.length, clearButton()));
   if (state === 'deferred') frag.append(element('p', 'Tasks dated in the future. Each one joins its list on its date, and its 10 days before expiry start then.', 'empty'));
   if (state === 'expired') frag.append(element('p', 'Queued ideas with only a capture date expire after 10 days, unless they are among the first 20 in Queue. They stay in @todo.md. Move one to the top of Queue (Top) or Keep it (adds #KEEP) to bring it back, or skip it.', 'empty'));
   if (!rows.length && !ghosts.size) frag.append(state === 'open' && !tag && !at ? emptyNote(...EMPTY[view]) : emptyNote('Nothing here.', ''));
-  const ul = listWithGhosts(listed, view, { draggable: sort === 'manual' && state === 'open' && !tag && !at });
+  const ul = listWithGhosts(listed, view, {
+    draggable: sort === 'manual' && state === 'open' && !tag && !at,
+    flat: sort !== 'manual',
+    showSubToggle: state === 'open' && sort === 'manual',
+  });
   const added = newRow(view);
   if (added) ul.prepend(added);
   if (ul.children.length || !logged.length) frag.append(ul);
@@ -1284,8 +1583,23 @@ function doneLog(rows, view, t) {
     if (it) days.push({ day: g.list, item: it, rows: [] });
   }
   for (const { day, item, rows: dayRows } of days) {
+    let shown = dayRows;
+    if (sort === 'manual' && filters.state === 'completed' && !filters.tag && !filters.at) {
+      const seen = new Set();
+      shown = [];
+      for (const r of dayRows) {
+        if (seen.has(r)) continue;
+        shown.push(r);
+        seen.add(r);
+        if (!r.parent) {
+          for (const sub of items.filter((c) => c.parent === keyOf(r))) {
+            if (!seen.has(sub)) { shown.push(sub); seen.add(sub); }
+          }
+        }
+      }
+    }
     frag.append(section(item.done && day === item.done ? `${relDay(item.done, t)} · ${fmtDate(item.done)}` : day, dayRows.length));
-    frag.append(listWithGhosts(dayRows, view, { list: day }));
+    frag.append(listWithGhosts(shown, view, { list: day, flat: sort !== 'manual' }));
   }
   if (rows.length > limit) frag.append(moreButton('done', rows.length));
   frag.append(element('p', 'Older months are in archive/todo-archive.md: search finds them.', 'empty'));
@@ -2036,15 +2350,20 @@ document.addEventListener('keydown', (e) => {
   const row = item && document.querySelector(`#content .task[data-key="${CSS.escape(keyOf(item))}"]`);
   if (e.altKey && (key === 'ArrowUp' || key === 'ArrowDown') && row?.parentElement.querySelector('.handle')) {
     e.preventDefault();
-    const [rows, index] = spotOf(item);
-    const at = index + (key === 'ArrowUp' ? -1 : 1);
-    if (at >= 0 && at <= rows.length) place(item, rows, at);
+    stepVertical(item, key === 'ArrowUp' ? -1 : 1);
+    return;
+  }
+  if (e.altKey && (key === 'ArrowRight' || key === 'ArrowLeft') && item && isOpen(item)) {
+    e.preventDefault();
+    if (key === 'ArrowRight') indentTask(item);
+    else promoteTask(item);
     return;
   }
   if (e.altKey) return;
   const map = {
     j: () => moveSelection(1), ArrowDown: () => moveSelection(1), k: () => moveSelection(-1), ArrowUp: () => moveSelection(-1),
-    n: () => openNew(), a: () => openNew(), '/': () => $('search').focus(), '?': () => $('help').showModal(),
+    n: () => openNew(), N: () => (item && isOpen(item) && item.section !== 'suggested' ? openNew(item.section, '', 'key', item) : openNew()),
+    a: () => openNew(), '/': () => $('search').focus(), '?': () => $('help').showModal(),
     u: () => undo(), c: () => { ghosts.clear(); render(); },
     1: () => go('#/today'), 2: () => go('#/queue'), 3: () => go('#/inbox'), 4: () => go('#/agents'),
     Escape: () => { if (openKey) { const k = openKey; commitDraft(k); openKey = editingKey = undefined; openHow = 'esc'; render(); focusTask(k); } },
@@ -2055,6 +2374,8 @@ document.addEventListener('keydown', (e) => {
     s: () => { if (isOpen(item)) { rememberGhost(item); act('skip', item, { reason: '', tag: 'SKIP' }, 'Skipped'); } },
     d: () => openKey !== keyOf(item) && toggleOpen(keyOf(item), 'date'),
     t: () => (isOpen(item) || ghosts.has(keyOf(item))) && toTop(item),
+    ']': () => isOpen(item) && indentTask(item),
+    '[': () => isOpen(item) && promoteTask(item),
     '>': () => isOpen(item) && setState(item, item.state === '>' ? ' ' : '>'),
     '.': () => isOpen(item) && setState(item, item.state === '.' ? ' ' : '.'),
   } : {};

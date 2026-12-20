@@ -98,8 +98,16 @@ async function device(kind) {
   };
   return {
     evaluate, wait, call, go, key, tap, swipe,
-    offline: (offline) => call('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }),
-    reload: async () => { await call('Page.reload', {}); await wait("document.querySelectorAll('.task').length > 0", 'reload'); await evaluate("document.querySelectorAll('dialog[open]').forEach((d) => d.close())"); },
+    offline: async (offline) => {
+      const cond = { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+      await call('Network.emulateNetworkConditions', cond);
+      const { targetInfos } = await send('Target.getTargets');
+      for (const t of targetInfos.filter((t) => t.browserContextId === browserContextId && t.type === 'service_worker')) {
+        const sw = await send('Target.attachToTarget', { targetId: t.targetId, flatten: true }).catch(() => null);
+        if (sw) await send('Network.enable', {}, sw.sessionId).then(() => send('Network.emulateNetworkConditions', cond, sw.sessionId)).catch(() => {});
+      }
+    },
+    reload: async () => { await call('Page.reload', {}); await wait("document.querySelectorAll('.task').length > 0", 'reload'); await delay(400); await evaluate("document.querySelectorAll('dialog[open]').forEach((d) => d.close())"); },
     shot: async (name) => {
       if (!shots) return;
       const { data } = await call('Page.captureScreenshot', { format: 'png' });
@@ -160,9 +168,9 @@ try {
   });
 
   await step('any row reorders: Top moves a just-started task in the file; a done row moves on screen and reopens there', async () => {
-    await laptop.go('#/queue');
+    await laptop.reload();
     await laptop.synced();
-    const rows = `[...document.querySelector('#content ul.tasks').querySelectorAll('.task')]`;
+    const rows = `[...document.querySelector('#content ul.tasks').querySelectorAll('.task:not(.subtask)')]`;
     const textAt = (i) => laptop.evaluate(`${rows}[${i}].querySelector('.text').textContent`);
     const lineOf = (t, box, text) => t.split('\n').findIndex((l) => l.includes(`- [${box}] `) && l.includes(text.slice(0, 15)));
     // Start the third task: it stays where it was, yet keeps its handle, and T (Top) moves it.
@@ -520,6 +528,83 @@ try {
     await phone.go('#/queue');
     await phone.shot('phone-queue-filters');
     writeFileSync(file, before);
+  });
+
+  await step('subtasks: indented subtasks, finished toggle, interleaved notes, add, reorder, promote and indent in Markdown', async () => {
+    const before = read();
+    const fixture = [
+      '  - [ ] E2E Launch workshop <!-- id:e2ewksp -->',
+      '    - Sub bullet 1',
+      '    - [x] Book main hall',
+      '    - [ ] Draft speaker schedule',
+      "      - Sub task's sub bullet",
+      '    - [ ] Publish registration page',
+      '    - [ ] #SKIP Optional for pilot. Record teaser video.',
+      '    - Sub bullet 2',
+    ].join('\n');
+    writeFileSync(file, before.replace(/^- Queue(\r?\n)/m, (m, nl) => `${m}${fixture}${nl}`));
+    try {
+      await laptop.go('#/queue');
+      await laptop.wait(`[...document.querySelectorAll('#content .task')].some((r) => r.textContent.includes('E2E Launch workshop'))`, 'fixture rendered');
+      const pKey = 'e2ewksp';
+      const toggleSel = `.task[data-key="${pKey}"] .subtasks-toggle`;
+      assert.match(await laptop.evaluate(`document.querySelector(${JSON.stringify(toggleSel)})?.textContent || ''`), /2 finished/);
+      const geom = await laptop.evaluate(`(() => {
+        const p = document.querySelector('.task[data-key="${pKey}"]');
+        const s1 = p.nextElementSibling, s2 = s1?.nextElementSibling, s3 = s2?.nextElementSibling;
+        return {
+          body: p.querySelector('.body')?.textContent || '',
+          s1Sub: s1?.classList.contains('subtask'), s2Sub: s2?.classList.contains('subtask'), s3Sub: s3?.classList.contains('subtask'),
+          s1Body: s1?.querySelector('.body')?.textContent || '',
+          indentPx: s1.querySelector('.box').getBoundingClientRect().left - p.querySelector('.box').getBoundingClientRect().left,
+        };
+      })()`);
+      assert.equal(geom.s1Sub && geom.s2Sub && !geom.s3Sub, true, 'expected 2 open subtasks under parent: ' + JSON.stringify(geom));
+      assert(geom.body.includes('Sub bullet 1') && geom.body.includes('Sub bullet 2'), 'interleaved parent bullets shown: ' + geom.body);
+      assert(geom.s1Body.includes("Sub task's sub bullet"), 'subtask detail shown: ' + geom.s1Body);
+      assert(geom.indentPx >= 20, `subtask not visually indented (${geom.indentPx}px)`);
+      await laptop.shot('laptop-subtasks-collapsed');
+      await phone.go('#/queue');
+      await phone.wait(`[...document.querySelectorAll('#content .task')].some((r) => r.textContent.includes('E2E Launch workshop'))`, 'phone fixture');
+      await phone.shot('phone-subtasks-collapsed');
+      // Expanding "2 finished ▾" reveals all 4 subtasks in file order; clicking again hides the finished 2.
+      await laptop.evaluate(`document.querySelector(${JSON.stringify(toggleSel)}).click()`);
+      const expandedCount = await laptop.evaluate(`(() => {
+        let n = 0, r = document.querySelector('.task[data-key="${pKey}"]').nextElementSibling;
+        while (r?.classList.contains('subtask')) { n++; r = r.nextElementSibling; }
+        return n;
+      })()`);
+      assert.equal(expandedCount, 4, `expected 4 subtasks expanded, got ${expandedCount}`);
+      await laptop.shot('laptop-subtasks-expanded');
+      await laptop.evaluate(`document.querySelector(${JSON.stringify(toggleSel)}).click()`);
+      // Add a subtask under parent via the panel's Subtask button.
+      await laptop.evaluate(`document.querySelector('.task[data-key="${pKey}"] .text').click()`);
+      await laptop.wait(`document.querySelector('.task[data-key="${pKey}"].open')`, 'parent open');
+      await laptop.evaluate(`[...document.querySelectorAll('.task.open .tool')].find((b) => b.textContent.includes('Subtask')).click()`);
+      await laptop.wait(`document.querySelector('.task.subtask[data-key=new] textarea.edit')`, 'new subtask open and indented');
+      await laptop.call('Input.insertText', { text: 'E2E Order catering' });
+      await laptop.key('Enter', { modifiers: 2 });
+      await fileUntil((t) => / {4}- \[ \] E2E Order catering <!-- id:[a-z0-9]+ -->\n/.test(t), 'added subtask in Markdown');
+      // Reorder the new subtask down past "Draft speaker schedule" with Alt+ArrowDown.
+      const subKey = await laptop.evaluate(`[...document.querySelectorAll('#content .task.subtask')].find((r) => r.textContent.includes('E2E Order catering')).dataset.key`);
+      await laptop.evaluate(`document.querySelector('.task[data-key="${subKey}"]').focus()`);
+      await laptop.key('ArrowDown', { modifiers: 1 });
+      await fileUntil((t) => t.indexOf('Draft speaker schedule') < t.indexOf('E2E Order catering'), 'subtask reordered in Markdown');
+      // Promote subtask to main task with Alt+ArrowLeft, then indent it back with Alt+ArrowRight.
+      await laptop.evaluate(`document.querySelector('.task[data-key="${subKey}"]').focus()`);
+      await laptop.key('ArrowLeft', { modifiers: 1 });
+      await fileUntil((t) => /\n {2}- \[ \] E2E Order catering <!-- id:/.test(t), 'promoted to main task (indent 2) in Markdown');
+      await laptop.wait(`!document.querySelector('.task[data-key="${subKey}"]').classList.contains('subtask')`, 'rendered unindented');
+      await laptop.evaluate(`document.querySelector('.task[data-key="${subKey}"]').focus()`);
+      await laptop.key('ArrowRight', { modifiers: 1 });
+      await fileUntil((t) => /\n {4}- \[ \] E2E Order catering <!-- id:/.test(t), 're-indented as subtask (indent 4) in Markdown');
+      await laptop.wait(`document.querySelector('.task[data-key="${subKey}"]').classList.contains('subtask')`, 'rendered indented again');
+      // Completing a subtask updates [x] in place under parent (does not move to Done log).
+      await laptop.evaluate(`document.querySelector('.task[data-key="${subKey}"] .box').click()`);
+      await fileUntil((t) => /\n {4}- \[x\] E2E Order catering <!-- id:/.test(t) && !t.split('## Dec 2026\n')[1]?.includes('E2E Order catering'), 'completed subtask stays under parent');
+    } finally {
+      writeFileSync(file, before);
+    }
   });
 
   await step('accessibility basics: every checkbox and button has a name; tabs mark the current view', async () => {

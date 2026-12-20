@@ -59,8 +59,7 @@ def new_id():
     return ''.join(secrets.choice(alphabet) for _ in range(6))
 
 
-def key_of(item):
-    return item.id or 'fp:' + item.fp
+key_of = md.key_of
 
 
 def norm_md(text):
@@ -443,6 +442,13 @@ class TodoStore:
                     return same[0]
         if fp:
             found = [i for i in doc.items if i.fp == fp]
+            if len(found) > 1 and ref.get('parent'):
+                p_ref = ref['parent']
+                pkey = p_ref.get('id') or ('fp:' + p_ref['fp']) if isinstance(p_ref, dict) else p_ref
+                scoped = [i for i in found if i.parent is not None and
+                          (i.parent.id == pkey or key_of(i.parent) == pkey or ('fp:' + i.parent.fp) == pkey)]
+                if scoped:
+                    found = scoped
             if rid and len(found) > 1:
                 found = [i for i in found if i.id in (None, rid)] or found
             if len(found) == 1:
@@ -558,12 +564,22 @@ class TodoStore:
 
     def place(self, doc, item):
         """Where an item sits: enough to put it back later."""
-        group = [i for i in doc.items if i.section == item.section and i.group == item.group and i.month == item.month]
+        if item.parent is not None:
+            siblings = list(item.parent.children)
+            index = siblings.index(item) if item in siblings else -1
+            prev = key_of(siblings[index - 1]) if index > 0 else None
+            nxt = key_of(siblings[index + 1]) if 0 <= index < len(siblings) - 1 else None
+            return {'section': item.section, 'group': item.group, 'month': item.month,
+                    'parent': key_of(item.parent), 'prev': prev, 'next': nxt,
+                    'offset': item.start - item.parent.start,
+                    'state': item.state, 'indent': item.indent, 'markdown': item.markdown(doc.lines)}
+        group = [i for i in doc.items if i.parent is None and i.section == item.section
+                 and i.group == item.group and i.month == item.month]
         index = group.index(item) if item in group else -1
         prev = key_of(group[index - 1]) if index > 0 else None
         nxt = key_of(group[index + 1]) if 0 <= index < len(group) - 1 else None
         return {'section': item.section, 'group': item.group, 'month': item.month, 'prev': prev, 'next': nxt,
-                'state': item.state, 'markdown': item.markdown(doc.lines)}
+                'state': item.state, 'indent': item.indent, 'markdown': item.markdown(doc.lines)}
 
     def ensure_id(self, lines, item, rid):
         if item.id:
@@ -582,12 +598,34 @@ class TodoStore:
         """Insert an item's Markdown at a remembered place, or at the top of the current group of a kind."""
         lines = list(doc.lines)
         nl = doc.newline
+        block = md.split_lines(block_md)
+        old_indent = md.indent_of(block[0]) if block else 2
         if isinstance(place_or_kind, dict):
             p = place_or_kind
-            group = [i for i in doc.items if i.section == p['section'] and i.group == p['group'] and i.month == p['month']]
-            keyed = {key_of(i): i for i in group}
-            block = md.split_lines(block_md)
-            old_indent = md.indent_of(block[0]) if block else 2
+            if p.get('parent'):
+                pkey = p['parent']
+                parent = next((i for i in doc.items if i.parent is None and
+                               (i.id == pkey or key_of(i) == pkey or ('fp:' + i.fp) == pkey)), None)
+                if parent is not None:
+                    sub_indent = parent.indent + 2
+                    keyed = {}
+                    for c in parent.children:
+                        keyed[key_of(c)] = keyed[f'fp:{pkey}:{c.fp}'] = keyed['fp:' + c.fp] = c
+                    if p.get('prev') in keyed:
+                        return md.insert(lines, keyed[p['prev']].end, md.reindent(block, old_indent, sub_indent, nl), nl)
+                    if p.get('next') in keyed:
+                        return md.insert(lines, keyed[p['next']].start, md.reindent(block, old_indent, sub_indent, nl), nl)
+                    off = p.get('offset')
+                    if isinstance(off, int) and 0 < off <= parent.end - parent.start and not parent.children:
+                        at = parent.start + off
+                    else:
+                        at = parent.children[0].start if parent.children and p.get('prev') is None else parent.end
+                    return md.insert(lines, at, md.reindent(block, old_indent, sub_indent, nl), nl)
+            group = [i for i in doc.items if i.parent is None and i.section == p['section']
+                     and i.group == p['group'] and i.month == p['month']]
+            keyed = {}
+            for i in group:
+                keyed[key_of(i)] = keyed['fp:' + i.fp] = i
             if p.get('prev') in keyed:
                 anchor = keyed[p['prev']]
                 return md.insert(lines, anchor.end, md.reindent(block, old_indent, anchor.indent, nl), nl)
@@ -601,8 +639,6 @@ class TodoStore:
         else:
             kind = place_or_kind
         lines, at, child = md.ensure_group(doc, kind, today)
-        block = md.split_lines(block_md)
-        old_indent = md.indent_of(block[0]) if block else 2
         return md.insert(lines, at, md.reindent(block, old_indent, child, nl), nl)
 
     def agent_may_delete(self, tid, agent):
@@ -646,13 +682,32 @@ class TodoStore:
                 raise ValueError('unknown section')
             first, _, rest = text.strip('\n').partition('\n')
             first = md.with_id(first.strip(), tid)
-            block = md.task_block(first + ('\n' + rest if rest else ''), new.get('state', ' '), 2, nl)
-            after = new.get('after')
-            anchor = self.locate(doc, after, required=False) if after else None
-            if anchor and anchor.section == section:
-                lines = md.insert(list(doc.lines), anchor.end, md.reindent(block, 2, anchor.indent, nl), nl)
+            if new.get('parent'):
+                parent = self.locate(doc, new['parent'])
+                if parent.parent is not None:
+                    parent = parent.parent
+                sub_indent = parent.indent + 2
+                block = md.task_block(first + ('\n' + rest if rest else ''), new.get('state', ' '), sub_indent, nl)
+                after = self.locate(doc, new['after'], required=False) if new.get('after') else None
+                before_sub = self.locate(doc, new['before'], required=False) if new.get('before') else None
+                if after and after.parent is parent:
+                    at = after.end
+                elif before_sub and before_sub.parent is parent:
+                    at = before_sub.start
+                elif new.get('at') == 'end':
+                    at = parent.end
+                else:
+                    at = parent.children[0].start if parent.children else parent.end
+                lines = md.insert(list(doc.lines), at, block, nl)
             else:
-                lines = self.insert_at(doc, ''.join(block), section, today)
+                block = md.task_block(first + ('\n' + rest if rest else ''), new.get('state', ' '), 2, nl)
+                after = new.get('after')
+                anchor = self.locate(doc, after, required=False) if after else None
+                top = (anchor.parent or anchor) if anchor else None
+                if top and top.section == section:
+                    lines = md.insert(list(doc.lines), top.end, md.reindent(block, 2, top.indent, nl), nl)
+                else:
+                    lines = self.insert_at(doc, ''.join(block), section, today)
             d2, item = self.reparse_find(lines, tid)
             return lines, [{'task': tid, 'change': 'add', 'after': self.place(d2, item),
                             'expect': {'exists': True}}], tid
@@ -668,7 +723,8 @@ class TodoStore:
             d2, after_item = self.reparse_find(lines2, tid)
             after = self.place(d2, after_item) if after_item else None
             if after and before['markdown'] == after['markdown'] and before['section'] == after['section'] and \
-                    before['group'] == after['group'] and before['prev'] == after['prev']:
+                    before['group'] == after['group'] and before['prev'] == after['prev'] and \
+                    before.get('parent') == after.get('parent'):
                 if lines2 == list(self.doc.lines):
                     return lines2, [], tid
             return lines2, [{'task': tid, 'change': change, 'before': before, 'after': after,
@@ -678,6 +734,17 @@ class TodoStore:
             to = op.get('to')
             if to not in (' ', 'x', '.', '>'):
                 raise ValueError('unknown state')
+            if item.parent is not None:
+                # Subtasks stay indented under their parent in @todo.md and move to Done only when their parent does.
+                text = item.text
+                if 'skip' in item.meta:
+                    text = md.SKIP_RE.sub('', text, count=1)
+                    if item.meta.get('reason'):
+                        text = text[len(item.meta['reason']):].lstrip('. ')
+                if item.state == to and text == item.text:
+                    return lines, [], tid
+                change_name = 'complete' if to == 'x' else 'reopen' if item.state == 'x' or 'skip' in item.meta else 'state'
+                return done(md.replace_first_line(lines, item, new_text=text, state=to), change_name, {'state': to})
             last_row, last = self.last_effect(tid)
             recent = last_row and now().timestamp() - dt.datetime.fromisoformat(last_row['time']).timestamp() < REVERT_SECONDS
             unchanged = last and last.get('after') and norm_md(last['after']['markdown']) == norm_md(before['markdown'])
@@ -748,8 +815,10 @@ class TodoStore:
             tag = 'DROP' if op.get('tag') == 'DROP' else 'SKIP'
             reason = (op.get('reason') or '').strip().replace('\n', ' ')[:500]
             text = f'#{tag} ' + (reason.rstrip('.') + '. ' if reason else '') + item.text
-            block = md.split_lines(item.markdown(lines))
             state = item.state if item.state in (' ', '.', '>') else ' '
+            if item.parent is not None:
+                return done(md.replace_first_line(lines, item, new_text=text, state=state), 'skip', {'skip': True})
+            block = md.split_lines(item.markdown(lines))
             block = md.replace_first_line(block, md.parse(''.join(block)).items[0], new_text=text, state=state)
             lines2 = md.remove(lines, item)
             lines2 = self.insert_at(md.parse(''.join(lines2)), ''.join(block), 'done', today)
@@ -771,12 +840,41 @@ class TodoStore:
             if norm_md(current) == norm_md(new_md):
                 return lines, [], tid
             first, _, rest = new_md.strip('\n').partition('\n')
+            _, _, cur_rest = current.strip('\n').partition('\n')
             first = md.with_id(first.strip(), tid)
+            if item.children and norm_md(rest) == norm_md(cur_rest):
+                return done(md.replace_first_line(lines, item, new_text=first), 'edit', {'markdown': True})
             block = md.task_block(first + ('\n' + rest if rest else ''), item.state, item.indent, nl)
-            # task_block re-indents details by two; keep the user's own relative indentation.
-            lines2 = lines[:item.start] + block + lines[item.end:]
+            # Keep any existing subtasks beneath the edited parent task untouched.
+            sub_lines = [line for c in item.children for line in lines[c.start:c.end]]
+            lines2 = lines[:item.start] + block + sub_lines + lines[item.end:]
             return done(lines2, 'edit', {'markdown': True})
         if kind == 'move':
+            if op.get('parent'):
+                if item.children:
+                    raise Conflict('Promote or move its subtasks first before making this task a subtask.')
+                lines2 = md.remove(lines, item)
+                d2 = md.parse(''.join(lines2))
+                parent = self.locate(d2, op['parent'])
+                if parent.parent is not None:
+                    parent = parent.parent
+                if parent.id == tid:
+                    raise Conflict('Choose another task to place this subtask under.')
+                sub_indent = parent.indent + 2
+                blk = md.reindent(md.split_lines(item.markdown(lines)), item.indent, sub_indent, nl)
+                at = None
+                if op.get('before'):
+                    t = self.locate(d2, op['before'], required=False)
+                    if t and t.parent is parent:
+                        at = t.start
+                if at is None and op.get('after'):
+                    t = self.locate(d2, op['after'], required=False)
+                    if t and t.parent is parent:
+                        at = t.end
+                if at is None:
+                    at = parent.children[0].start if op.get('at') == 'top' and parent.children else parent.end
+                lines2 = md.insert(lines2, at, blk, nl)
+                return done(lines2, 'move', {'section': parent.section, 'indent': sub_indent})
             section = op.get('section') or (item.section if item.section in ('queue', 'inbox', 'suggested') else 'queue')
             if section not in ('queue', 'inbox', 'suggested'):
                 raise ValueError('unknown section')
@@ -785,22 +883,22 @@ class TodoStore:
             block = item.markdown(lines)
             target = None
             if op.get('before'):
-                target = self.locate(d2, op['before'], required=False)
-                if target and target.section == section:
-                    blk = md.reindent(md.split_lines(block), item.indent, target.indent, nl)
-                    lines2 = md.insert(lines2, target.start, blk, nl)
-                else:
-                    target = None
+                t = self.locate(d2, op['before'], required=False)
+                top = (t.parent or t) if t else None
+                if top and top.section == section:
+                    blk = md.reindent(md.split_lines(block), item.indent, top.indent, nl)
+                    lines2 = md.insert(lines2, top.start, blk, nl)
+                    target = top
             if not target and op.get('after'):
-                target = self.locate(d2, op['after'], required=False)
-                if target and target.section == section:
-                    blk = md.reindent(md.split_lines(block), item.indent, target.indent, nl)
-                    lines2 = md.insert(lines2, target.end, blk, nl)
-                else:
-                    target = None
+                t = self.locate(d2, op['after'], required=False)
+                top = (t.parent or t) if t else None
+                if top and top.section == section:
+                    blk = md.reindent(md.split_lines(block), item.indent, top.indent, nl)
+                    lines2 = md.insert(lines2, top.end, blk, nl)
+                    target = top
             if not target:
                 lines2 = self.insert_at(d2, block, section, today)
-            return done(lines2, 'move', {'section': section})
+            return done(lines2, 'move', {'section': section, 'indent': target.indent if target else 2})
         if kind in ('due', 'priority', 'mention'):
             if kind == 'due':
                 text = set_due(item.text, op.get('kind'), op.get('date'), op.get('at'), bool(op.get('estimated')),
@@ -868,7 +966,7 @@ class TodoStore:
 
     def item_source(self, item, lines):
         """An item as the editor shows it: first line text (no box, no ID) and details relative to the item."""
-        body = lines[item.start + 1:item.end]
+        body = item.own_lines(lines)
         rel = ''.join(line[item.indent + 2:] if line.startswith(' ' * (item.indent + 2)) else line.lstrip(' ')
                       for line in body)
         return md.strip_id(item.text) + ('\n' + rel.rstrip('\n') if rel.strip() else '')
@@ -988,6 +1086,8 @@ class TodoStore:
                     ok = False
                 if exp.get('skip') and 'skip' not in item.meta:
                     ok = False
+                if 'indent' in exp and item.indent != exp['indent']:
+                    ok = False
             if not ok:
                 lost.append(w)
         self.watch = keep
@@ -1093,7 +1193,7 @@ class TodoStore:
         if not isinstance(text, str) or len(text) > 100000:
             raise Conflict('Enter the Markdown for one task.')
         block = md.parse(text)
-        tasks = block.tasks()
+        tasks = [t for t in block.tasks() if t.parent is None]
         if len(tasks) != 1 or tasks[0].start != 0 or any(line.strip() for line in block.lines[tasks[0].end:]):
             raise Conflict('Enter one checkbox task, with its detail lines indented beneath it.')
         task = tasks[0]
@@ -1296,7 +1396,8 @@ class TodoStore:
         doc = md.parse(text)
         out = []
         for item in doc.items:
-            hay = (item.text + ' ' + ''.join(doc.lines[item.start + 1:item.end])).lower()
+            p_text = item.parent.text if item.parent else ''
+            hay = (item.text + ' ' + ''.join(item.own_lines(doc.lines)) + ' ' + p_text).lower()
             if all(w in hay for w in words):
                 data = md.item_json(item, doc.lines)
                 data['archive'] = True
@@ -1728,8 +1829,10 @@ def split_prefix(text):
     body = md.ID_RE.sub('', text).strip()
     skip = ''
     if m := md.SKIP_RE.match(body):
-        lead = re.search(r'(?:^|(?<=\s))(?:P[0-3]: |(?:[^\w\s]{1,3} )?' + md.DATE + r'\.|By |On |@)', body[m.end():])
-        cut = m.end() + (lead.start() if lead else 0)
+        after = body[m.end():]
+        lead = re.search(r'(?:^|(?<=\s))(?:P[0-3]: |(?:[^\w\s]{1,3} )?' + md.DATE + r'\.|By |On |@)', after)
+        dm = None if lead else re.match(r'^([^.\n]{1,120})\.\s+(?=\S)', after)
+        cut = m.end() + (lead.start() if lead else dm.end() if dm else 0)
         skip, body = body[:cut], body[cut:]
     pm = re.match(r'P[0-3]: ', body)
     pri = pm[0] if pm else ''

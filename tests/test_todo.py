@@ -735,6 +735,163 @@ class Notifications(Base):
         self.assertEqual(todo_store.headline('P1: On 21 Dec 2026 09:30. Call Ravi <!-- id:abcd12 -->'), 'Call Ravi')
 
 
+class Subtasks(Base):
+    PROJECT = (
+        '- Inbox\n'
+        '  - [ ] Launch workshop <!-- id:wksp01 -->\n'
+        '    - Confirm room capacity\n'
+        '    - [x] Book main hall.\n'
+        '    - [ ] Draft speaker schedule\n'
+        '      - Include Q&A buffer\n'
+        '    - [ ] Build registration page\n'
+        '    - [ ] #SKIP Optional for pilot. Record teaser video.\n'
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.external(lambda t: t.replace('- Queue\n', self.PROJECT + '\n- Queue\n', 1))
+        self.store.refresh()
+
+    def test_parsing_separates_parent_details_from_subtasks_and_inherits_expiry_and_deferral(self):
+        doc = self.store.doc
+        parent = doc.by_id('wksp01')[0]
+        self.assertEqual(len(parent.children), 4)
+        # Parent body holds its own plain note, not its subtasks; #SKIP on a subtask does not leak into parent tags.
+        self.assertEqual(''.join(parent.own_lines(doc.lines)), '    - Confirm room capacity\n')
+        self.assertNotIn('SKIP', parent.meta.get('tags', []))
+        sub_skip = parent.children[3]
+        self.assertEqual((sub_skip.meta['skip'], sub_skip.meta['reason']), ('SKIP', 'Optional for pilot'))
+        sub_detail = parent.children[1]
+        self.assertEqual(''.join(sub_detail.own_lines(doc.lines)), '      - Include Q&A buffer\n')
+        # Deferring a parent defers its undated subtasks; subtasks do not consume top-20 Queue rank slots.
+        q = md.parse('## Dec 2026 Queue\n- Queue\n  - [ ] 25 Dec 2026. Holiday trip\n    - [ ] Pack bags\n  - [ ] 11 Dec 2026. Next main\n')
+        today = TODAY.date()
+        self.assertEqual([md.deferred(i, today) for i in q.items], [True, True, False])
+        self.assertEqual([i.queue_rank for i in q.items], [0, None, 1])
+
+    def test_interleaved_sub_bullets_and_plain_bullet_parent(self):
+        interleaved = (
+            '  - [ ] 11 Dec 2026. Main task\n'
+            '    - Sub bullet 1\n'
+            '    - [ ] Sub task\n'
+            "      - Sub task's sub bullet\n"
+            '    - Sub bullet 2\n'
+        )
+        plain_parent = interleaved.replace('  - [ ] 11 Dec 2026. Main task', '  - 11 Dec 2026. Plain heading')
+        self.external(lambda t: t.replace('- Queue\n', '- Queue\n' + interleaved + plain_parent, 1))
+        self.store.refresh()
+        before = self.text()
+        # Both Sub bullet 1 and Sub bullet 2 belong to Main task; Sub task's sub bullet belongs to Sub task.
+        main_item = next(i for i in self.store.doc.items if 'Main task' in i.text)
+        self.assertEqual(''.join(main_item.own_lines(self.store.doc.lines)), '    - Sub bullet 1\n    - Sub bullet 2\n')
+        self.assertEqual(''.join(main_item.children[0].own_lines(self.store.doc.lines)), "      - Sub task's sub bullet\n")
+        # Deleting and undoing the sandwiched subtask restores it right between Sub bullet 1 and Sub bullet 2.
+        del_op, _ = self.run_op('delete', 'Sub task')
+        self.assertIn('  - [ ] 11 Dec 2026. Main task\n    - Sub bullet 1\n    - Sub bullet 2\n', self.text())
+        self.store.apply([{'id': 'undo-del-interleaved', 'type': 'undo', 'target': del_op['id']}])
+        self.assertEqual(md.ID_RE.sub('', self.text()), md.ID_RE.sub('', before))
+        # Renaming only Main task's first line leaves Sub bullet 1, Sub task, and Sub bullet 2 in place.
+        self.run_op('edit', 'Main task', base_text='11 Dec 2026. Main task\n- Sub bullet 1\n- Sub bullet 2',
+                    text='11 Dec 2026. Main task updated\n- Sub bullet 1\n- Sub bullet 2')
+        self.assertIn(
+            '    - Sub bullet 1\n    - [ ] Sub task', self.text())
+        self.assertIn("      - Sub task's sub bullet\n    - Sub bullet 2\n", self.text())
+        # A checkbox subtask nested under a plain non-checkbox bullet is still parsed and actionable.
+        plain_item = next(i for i in self.store.doc.items if 'Plain heading' in i.text)
+        self.assertIsNone(plain_item.state)
+        self.assertFalse(md.is_open(plain_item))
+        self.assertEqual(len(plain_item.children), 1)
+        self.assertTrue(md.is_open(plain_item.children[0]))
+        j = md.item_json(plain_item.children[0], self.store.doc.lines, TODAY.date())
+        self.assertEqual((j['parent_open'], j['parent_note']), (True, True))
+
+    def test_subtask_complete_and_skip_stay_under_parent_while_parent_complete_moves_block_preserving_states(self):
+        original = self.text()
+        # Completing a subtask updates only that line in place under parent (not moved to Done log).
+        op1, r1 = self.run_op('state', 'Draft speaker schedule', to='x')
+        self.assertEqual(r1['status'], 'applied')
+        self.assertIn('  - [ ] Launch workshop <!-- id:wksp01 -->\n    - Confirm room capacity\n    - [x] Book main hall.', self.text())
+        self.assertRegex(self.text(), r'    - \[x\] Draft speaker schedule <!-- id:[a-z0-9]+ -->')
+        self.assertNotIn('Draft speaker schedule', self.text().split('## Dec 2026\n')[1])
+        # Undo restores it.
+        self.store.apply([{'id': 'u-sub1', 'type': 'undo', 'target': op1['id']}])
+        self.assertEqual(md.ID_RE.sub('', self.text()), md.ID_RE.sub('', original))
+        # Skipping a subtask stays in place under parent; unskipping restores it.
+        self.run_op('skip', 'Build registration page', reason='Next quarter')
+        self.assertIn('    - [ ] #SKIP Next quarter. Build registration page', self.text())
+        self.run_op('unskip', 'Build registration page')
+        self.assertIn('    - [ ] Build registration page', self.text())
+        # Completing parent moves parent + all subtasks to today's Done log while preserving each subtask's state.
+        self.run_op('state', 'Launch workshop', to='x')
+        done_part = self.text().split('## Dec 2026\n')[1]
+        self.assertIn('  - [x] Launch workshop <!-- id:wksp01 -->', done_part)
+        self.assertIn('    - [ ] Draft speaker schedule', done_part)
+        self.assertIn('    - [x] Book main hall.', done_part)
+        self.assertIn('    - [ ] #SKIP Optional for pilot. Record teaser video.', done_part)
+        # Open-marked subtasks inside a completed parent are not treated as open tasks.
+        sub = next(i for i in self.store.doc.items if 'Draft speaker schedule' in i.text)
+        self.assertFalse(md.is_open(sub))
+        # Reopening parent puts the whole block back in Inbox with individual subtask states intact.
+        self.run_op('state', 'Launch workshop', to=' ')
+        self.assertEqual(md.ID_RE.sub('', self.text()), md.ID_RE.sub('', original))
+
+    def test_add_reorder_indent_promote_and_parent_edit_preserve_subtasks(self):
+        # Editing parent's title/notes preserves all subtasks and their IDs untouched.
+        _, r_sub = self.run_op('priority', 'Draft speaker schedule', priority=1)
+        sub_id = r_sub['task']
+        self.run_op('edit', 'Launch workshop', base_text='Launch workshop\n- Confirm room capacity',
+                    text='Launch spring workshop\n- Confirm room capacity\n- Check AV setup')
+        self.assertIn('  - [ ] Launch spring workshop <!-- id:wksp01 -->\n    - Confirm room capacity\n    - Check AV setup\n', self.text())
+        self.assertIn(f'    - [ ] P1: Draft speaker schedule <!-- id:{sub_id} -->\n      - Include Q&A buffer\n', self.text())
+        # Adding a subtask under parent places it at indent 4.
+        add_op = {'id': 'add-sub', 'type': 'add', 'new': {'id': 'subnew', 'text': 'Order catering\n- Vegetarian options',
+                                                          'section': 'inbox', 'parent': {'id': 'wksp01'}}}
+        self.assertEqual(self.store.apply([add_op])[0]['status'], 'applied')
+        self.assertIn('    - [ ] Order catering <!-- id:subnew -->\n      - Vegetarian options\n', self.text())
+        # Reordering subtasks under parent updates Markdown order and undoes cleanly.
+        before_move = self.text()
+        mv, r_mv = self.run_op('move', 'Build registration page', parent={'id': 'wksp01'}, before={'id': sub_id})
+        self.assertEqual(r_mv['status'], 'applied')
+        self.assertLess(self.text().index('Build registration page'), self.text().index('Draft speaker schedule'))
+        self.store.apply([{'id': 'u-mv', 'type': 'undo', 'target': mv['id']}])
+        self.assertEqual(md.ID_RE.sub('', self.text()), md.ID_RE.sub('', before_move))
+        # Promoting a subtask (with its own detail line) shifts 4->2 and 6->4; indenting shifts 2->4 and 4->6.
+        self.run_op('move', 'Order catering', section='inbox', after={'id': 'wksp01'})
+        self.assertIn('\n  - [ ] Order catering <!-- id:subnew -->\n    - Vegetarian options\n', self.text())
+        self.assertIsNone(self.store.doc.by_id('subnew')[0].parent)
+        self.run_op('move', 'Order catering', section='queue', parent=self.ref('TDS Course Ideation'))
+        self.assertIn('    - Suggest variations.\n    - [ ] Order catering <!-- id:subnew -->\n      - Vegetarian options\n', self.text())
+        # A parent that already has subtasks cannot be indented under another task.
+        _, bad = self.run_op('move', 'Launch spring workshop', section='queue', parent=self.ref('Update AI Builders'))
+        self.assertEqual(bad['status'], 'conflict')
+        # Hand-promoting in Markdown (removing 2 leading spaces) keeps identity and history.
+        self.external(lambda t: t.replace('    - [ ] Order catering <!-- id:subnew -->\n      - Vegetarian options\n',
+                                          '  - [ ] Order catering <!-- id:subnew -->\n    - Vegetarian options\n'))
+        self.store.refresh()
+        self.assertIsNone(self.store.doc.by_id('subnew')[0].parent)
+        self.assertGreaterEqual(len(self.store.task_history('subnew')), 2)
+
+    def test_agent_claims_subtask_and_stale_save_reapplies_subtask_change(self):
+        self.run_op('move', 'Launch workshop', section='queue')
+        self.run_op('mention', 'Build registration page', add='Codex')
+        ready = self.store.ready('Codex')
+        self.assertTrue(any('Build registration page' in r['text'] for r in ready))
+        sub_ready = next(r for r in ready if 'Build registration page' in r['text'])
+        claim = self.store.claim({'id': sub_ready['id']}, 'Codex')
+        res = self.store.report(claim['run'], 'done', {'summary': 'Page built', 'evidence': ['pytest: ok'],
+                                                      'verification': {'passed': True}})
+        self.assertEqual(res['status'], 'done')
+        # Completed subtask stays under parent with its indented #RESULT note.
+        self.assertIn(f"    - [x] @Codex Build registration page <!-- id:{sub_ready['id']} -->\n"
+                      '      - #RESULT @Codex 11 Dec 2026: Page built\n', self.text())
+        # Stale external save reverting a subtask state is auto-reapplied.
+        stale = self.text()
+        self.run_op('state', 'Draft speaker schedule', to='>')
+        self.external(lambda _: stale)
+        self.store.refresh()
+        self.assertIn('    - [>] Draft speaker schedule', self.text())
+
+
 if __name__ == '__main__':
     unittest.main()
 

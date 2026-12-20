@@ -119,3 +119,40 @@ test('an undone change still in the outbox shows as if it never happened; a quie
   const sent = { ...state, items: [{ ...state.items[0], state: 'x', section: 'done', done: '2026-12-11' }] };
   assert.deepEqual(project(sent, [quiet]).map((i) => [i.state, i.section, i.done]), [[' ', 'queue', undefined]]);
 });
+
+test('subtasks: projection keeps completed/skipped subtasks under parent, syncs parent changes, and indents/promotes', async () => {
+  const { isDeferred, isOpen, keyOf, matches } = await import('../todo/model.js');
+  const state = {
+    rev: 'r', today: '2026-12-18', items: [
+      { key: 'p1', id: 'p1', fp: 'p1', state: ' ', section: 'inbox', indent: 2, text: 'Quarterly planning' },
+      { key: 's1', id: 's1', fp: 's1', state: ' ', section: 'inbox', indent: 4, parent: 'p1', parent_text: 'Quarterly planning', parent_open: true, text: 'Draft roadmap' },
+      { key: 's2', id: 's2', fp: 's2', state: ' ', section: 'inbox', indent: 4, parent: 'p1', parent_text: 'Quarterly planning', parent_open: true, text: 'Review budget' },
+      { key: 'p2', id: 'p2', fp: 'p2', state: ' ', section: 'inbox', indent: 2, text: 'Standalone task' },
+    ],
+  };
+  // Search matches across parent title + subtask title.
+  assert.equal(matches(state.items[1], ['quarterly', 'roadmap']), true);
+  // Completing and skipping subtasks keeps them in inbox under p1; adding a subtask inserts beneath p1; indenting p2 nests under p1.
+  let out = project(state, [
+    { id: 'o1', type: 'state', to: 'x', task: { id: 's1' } },
+    { id: 'o2', type: 'skip', reason: 'Later', task: { id: 's2' } },
+    { id: 'o3', type: 'add', new: { id: 's3', text: 'New sub', section: 'inbox', parent: { id: 'p1' } } },
+    { id: 'o4', type: 'move', section: 'inbox', parent: { id: 'p1' }, task: { id: 'p2' } },
+  ], '2026-12-18');
+  assert.equal(out.find((i) => i.id === 's1').section, 'inbox');
+  assert.equal(out.find((i) => i.id === 's1').state, 'x');
+  assert.equal(out.find((i) => i.id === 's2').skip, 'SKIP');
+  assert.deepEqual(out.filter((i) => i.parent === 'p1').map((i) => i.id), ['s3', 's1', 's2', 'p2']);
+  // Promoting s2 after p1 places it right after p1's subtasks as a main task (indent 2).
+  out = project({ rev: 'r', items: out }, [{ id: 'o5', type: 'move', section: 'inbox', after: { id: 'p1' }, task: { id: 's2' } }], '2026-12-18');
+  assert.deepEqual(out.map((i) => [i.id, i.parent || null, i.indent]), [
+    ['p1', null, 2], ['s3', 'p1', 4], ['s1', 'p1', 4], ['p2', 'p1', 4], ['s2', null, 2],
+  ]);
+  // Completing the parent marks children parent_open=false and moves the whole subtree to done; deferring parent defers undated subtasks.
+  const doneOut = project(state, [{ id: 'o6', type: 'state', to: 'x', task: { id: 'p1' } }], '2026-12-18');
+  assert.equal(isOpen(doneOut.find((i) => i.id === 's1')), false);
+  assert.equal(doneOut.find((i) => i.id === 's1').section, 'done');
+  const defOut = project(state, [{ id: 'o7', type: 'due', kind: 'start', date: '2026-12-25', task: { id: 'p1' } }], '2026-12-18');
+  assert.equal(isDeferred(defOut.find((i) => i.id === 's1'), '2026-12-18'), true);
+  assert.equal(keyOf({ fp: 'abc', parent: 'p1' }), 'fp:p1:abc');
+});

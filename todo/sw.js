@@ -47,8 +47,10 @@ self.addEventListener('notificationclick', (event) => {
     // Snooze checks the task by ID on the server; a changed or finished task is refused there.
     const at = new Date(Date.now() + 3600e3);
     const pad = (n) => String(n).padStart(2, '0');
+    const k = data.task, sep = k.lastIndexOf(':');
+    const task = !k.startsWith('fp:') ? { id: k } : sep > 2 ? { fp: k.slice(sep + 1), parent: k.slice(3, sep) } : { fp: k.slice(3) };
     const op = { id: `sn-${data.tag}-${at.getTime()}`, type: 'schedule', on: `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`,
-      at: `${pad(at.getHours())}:${pad(at.getMinutes())}`, task: data.task.startsWith('fp:') ? { fp: data.task.slice(3) } : { id: data.task } };
+      at: `${pad(at.getHours())}:${pad(at.getMinutes())}`, task };
     event.waitUntil(fetch('/todo/api/ops', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ops: [op] }) }).catch(() => {}));
     return;
   }

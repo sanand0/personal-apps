@@ -15,8 +15,8 @@ export function newId() {
 }
 export const opId = () => `${Date.now().toString(36)}-${newId()}${newId()}`;
 
-export const isOpen = (item) => OPEN.has(item.state) && !item.skip && ['queue', 'inbox', 'suggested'].includes(item.section);
-export const keyOf = (item) => item.id || 'fp:' + item.fp;
+export const isOpen = (item) => OPEN.has(item.state) && !item.skip && ['queue', 'inbox', 'suggested'].includes(item.section) && item.parent_open !== false;
+export const keyOf = (item) => item.id || (item.parent ? `fp:${item.parent}:${item.fp}` : 'fp:' + item.fp);
 
 // What the editor shows: the first line without its box, then details relative to the item.
 export function source(item) {
@@ -44,7 +44,8 @@ export function splitPrefix(text) {
   if (sk) {
     const after = body.slice(sk[0].length);
     const lead = after.search(new RegExp(`(?:^|(?<=\\s))(?:P[0-3]: |(?:[^\\w\\s]{1,3} )?${DATE}\\.|By |On |@)`));
-    const cut = sk[0].length + (lead < 0 ? 0 : lead);
+    const dm = lead < 0 ? after.match(/^([^.\n]{1,120})\.\s+(?=\S)/) : null;
+    const cut = sk[0].length + (lead >= 0 ? lead : dm ? dm[0].length : 0);
     skip = body.slice(0, cut); body = body.slice(cut);
   }
   const p = body.match(/^P[0-3]: /);
@@ -104,35 +105,61 @@ export const resultOf = (text) => text.match(RESULT_RE)?.[1].trim() ?? '';
 export const setResult = (text, value) => text.replace(RESULT_RE, '') + (value.trim() ? ` #RESULT ${value.trim()}` : '');
 
 export function ref(item, rev) {
-  return { id: item.id || undefined, fp: item.fp, text: item.text, base: rev, line: item.line };
+  return { id: item.id || undefined, fp: item.fp, text: item.text, base: rev, line: item.line, ...(item.parent ? { parent: item.parent } : {}) };
 }
 
 // Apply this device's unsynced operations to a copy of the server's items, approximately, for display.
 export function project(state, outbox, today) {
   if (!state) return [];
   let items = state.items.map((item) => ({ ...item }));
-  const find = (r) => items.find((i) => (r.id && i.id === r.id) || (!r.id && i.fp === r.fp)) ?? items.find((i) => r.fp && i.fp === r.fp);
+  const find = (r) => items.find((i) => (r.id && i.id === r.id) || (!r.id && i.fp === r.fp && (!r.parent || i.parent === (r.parent.id || r.parent))))
+    ?? items.find((i) => r.fp && i.fp === r.fp);
   // An undone operation still waiting to be sent shows as if it never happened.
   const undone = new Set(outbox.filter((o) => o.type === 'undo').map((o) => o.target));
   for (const op of outbox) {
     if (undone.has(op.id)) continue;
     const item = op.task && find(op.task);
-    if (op.task?.id && item && !item.id) item.id = op.task.id;
+    if (op.task?.id && item && !item.id) {
+      const oldKey = keyOf(item);
+      item.id = op.task.id;
+      for (const child of items) if (child.parent === oldKey) child.parent = item.id;
+    }
     const mark = (i) => { i.pending = true; };
     switch (op.type) {
       case 'add': {
         const text = op.new.text.split('\n')[0];
-        const body = op.new.text.split('\n').slice(1).map((l) => '    ' + l).join('\n');
-        const added = { id: op.new.id, fp: op.new.id, key: op.new.id, state: op.new.state ?? ' ', text, body, section: op.new.section,
-          group: op.new.section, month: '', line: 0, indent: 2, pending: true, ...parseMeta(text) };
-        const at = items.findIndex((i) => i.section === op.new.section && isOpen(i));
-        items.splice(at < 0 ? 0 : at, 0, added);
+        const parent = op.new.parent && find(op.new.parent);
+        const indent = parent ? (parent.indent ?? 2) + 2 : 2;
+        const pad = ' '.repeat(indent + 2);
+        const body = op.new.text.split('\n').slice(1).map((l) => pad + l).join('\n');
+        const section = parent ? parent.section : op.new.section;
+        const added = { id: op.new.id, fp: op.new.id, key: op.new.id, state: op.new.state ?? ' ', text, body, section,
+          group: parent ? parent.group : section, month: parent ? parent.month : '', line: 0, indent, pending: true,
+          ...(parent ? { parent: keyOf(parent), parent_text: parent.text, parent_open: isOpen(parent) } : {}),
+          ...parseMeta(text) };
+        if (parent) {
+          const pKey = keyOf(parent);
+          const after = op.new.after && find(op.new.after);
+          const before = op.new.before && find(op.new.before);
+          let at = items.indexOf(parent) + 1;
+          if (after && after.parent === pKey) at = items.indexOf(after) + 1;
+          else if (before && before.parent === pKey) at = items.indexOf(before);
+          else if (op.new.at === 'end') {
+            const last = items.findLastIndex((i) => i.parent === pKey);
+            at = (last >= 0 ? last : items.indexOf(parent)) + 1;
+          }
+          items.splice(at, 0, added);
+        } else {
+          const at = items.findIndex((i) => !i.parent && i.section === section && isOpen(i));
+          items.splice(at < 0 ? 0 : at, 0, added);
+        }
         break;
       }
       case 'state':
         if (!item) break;
         mark(item);
-        if (op.to === 'x') { item.from = item.section; item.state = 'x'; item.section = 'done'; item.done = today; delete item.skip; }
+        if (item.parent) { item.state = op.to; delete item.skip; delete item.reason; }
+        else if (op.to === 'x') { item.from = item.section; item.state = 'x'; item.section = 'done'; item.done = today; delete item.skip; }
         else if (item.section === 'done' || item.skip) { item.state = op.to; item.section = item.from || 'queue'; delete item.skip; delete item.done; place(items, item, op.after_key); }
         else item.state = op.to;
         break;
@@ -150,29 +177,69 @@ export function project(state, outbox, today) {
       case 'skip': case 'reject':
         if (!item) break;
         mark(item);
-        if (!item.skip) { item.from = item.section; item.section = 'done'; item.done = today; }
+        if (!item.parent && !item.skip) { item.from = item.section; item.section = 'done'; item.done = today; }
         item.skip = item.skip || op.tag || 'SKIP'; item.reason = op.reason || '';
         break;
       case 'unskip':
         if (!item) break;
-        mark(item); delete item.skip; item.section = item.from || 'queue'; delete item.done; place(items, item, op.after_key);
+        mark(item); delete item.skip; delete item.reason;
+        if (!item.parent) { item.section = item.from || 'queue'; delete item.done; place(items, item, op.after_key); }
         break;
       case 'edit':
         if (!item) break;
         mark(item); {
           const [first, ...rest] = op.text.split('\n');
-          item.text = first; item.body = rest.map((l) => '    ' + l).join('\n') + (rest.length ? '\n' : '');
+          const pad = ' '.repeat((item.indent ?? 2) + 2);
+          item.text = first; item.body = rest.map((l) => pad + l).join('\n') + (rest.length ? '\n' : '');
           Object.assign(item, clearMeta(item), parseMeta(first));
         }
         break;
-      case 'move':
+      case 'move': {
         if (!item) break;
-        mark(item); item.section = op.section || item.section;
-        items = items.filter((i) => i !== item);
-        if (op.before) { const t = find(op.before); items.splice(t ? items.indexOf(t) : 0, 0, item); }
-        else if (op.after) { const t = find(op.after); items.splice(t ? items.indexOf(t) + 1 : 0, 0, item); }
-        else { const at = items.findIndex((i) => i.section === item.section && isOpen(i)); items.splice(at < 0 ? 0 : at, 0, item); }
+        mark(item);
+        const k = keyOf(item);
+        const block = [item, ...items.filter((i) => i.parent === k)];
+        items = items.filter((i) => i !== item && i.parent !== k);
+        if (op.parent) {
+          let p = find(op.parent);
+          if (p?.parent) p = items.find((i) => keyOf(i) === p.parent) || p;
+          if (p) {
+            const pKey = keyOf(p);
+            item.parent = pKey; item.indent = (p.indent ?? 2) + 2; item.section = p.section;
+            const before = op.before && find(op.before);
+            const after = !before && op.after && find(op.after);
+            let at = -1;
+            if (before && before.parent === pKey) at = items.indexOf(before);
+            else if (after && after.parent === pKey) at = items.indexOf(after) + 1;
+            else if (op.at === 'top') at = items.indexOf(p) + 1;
+            else {
+              const last = items.findLastIndex((i) => i.parent === pKey);
+              at = (last >= 0 ? last : items.indexOf(p)) + 1;
+            }
+            items.splice(at, 0, ...block);
+          }
+        } else {
+          delete item.parent; delete item.parent_text; delete item.parent_open; delete item.parent_deferred;
+          item.indent = 2;
+          item.section = op.section || item.section;
+          const topOf = (t) => t && (t.parent ? items.find((i) => keyOf(i) === t.parent) : t);
+          if (op.before) {
+            const t = topOf(find(op.before));
+            items.splice(t ? items.indexOf(t) : 0, 0, ...block);
+          } else if (op.after) {
+            const t = topOf(find(op.after));
+            if (t) {
+              const tk = keyOf(t);
+              const end = items.findLastIndex((i) => i === t || i.parent === tk);
+              items.splice(end + 1, 0, ...block);
+            } else items.splice(0, 0, ...block);
+          } else {
+            const at = items.findIndex((i) => !i.parent && i.section === item.section && isOpen(i));
+            items.splice(at < 0 ? 0 : at, 0, ...block);
+          }
+        }
         break;
+      }
       case 'due': case 'priority': case 'mention':
         if (!item) break;
         mark(item);
@@ -200,29 +267,52 @@ export function project(state, outbox, today) {
         mark(item); item.section = 'queue'; moveTop(items, item);
         break;
       case 'delete':
-        if (item) items = items.filter((i) => i !== item);
+        if (item) { const k = keyOf(item); items = items.filter((i) => i !== item && i.parent !== k); }
         break;
       default:
     }
+  }
+  const byKey = new Map(items.filter((i) => !i.parent).map((i) => [keyOf(i), i]));
+  for (const i of items) {
+    if (!i.parent) continue;
+    const p = byKey.get(i.parent);
+    if (!p) continue;
+    i.section = p.section;
+    i.parent_text = p.text;
+    i.parent_open = p.state === null ? (!p.skip && ['queue', 'inbox', 'suggested'].includes(p.section)) : isOpen(p);
+    if (p.state === null) i.parent_note = true; else delete i.parent_note;
+    const pDef = today && (p.state === null ? (!!p.captured && p.captured > today) : isDeferred(p, today));
+    if (pDef) i.parent_deferred = true; else delete i.parent_deferred;
+    if (p.done) i.done = p.done; else delete i.done;
   }
   return items;
 }
 
 // A reopened task goes back next to the task it followed, as the server does; else to the top.
 function place(items, item, afterKey) {
-  const index = items.indexOf(item);
-  items.splice(index, 1);
-  const anchor = afterKey ? items.findIndex((i) => (i.id || 'fp:' + i.fp) === afterKey) : -1;
-  if (anchor >= 0) { items.splice(anchor + 1, 0, item); return; }
-  const at = items.findIndex((i) => i.section === item.section && isOpen(i));
-  items.splice(at < 0 ? 0 : at, 0, item);
+  const k = keyOf(item);
+  const block = [item, ...items.filter((i) => i.parent === k)];
+  for (const b of block) items.splice(items.indexOf(b), 1);
+  if (afterKey) {
+    const aIdx = items.findIndex((i) => keyOf(i) === afterKey || ('fp:' + i.fp) === afterKey);
+    if (aIdx >= 0) {
+      const top = items[aIdx].parent ? items.find((i) => keyOf(i) === items[aIdx].parent) || items[aIdx] : items[aIdx];
+      const tk = keyOf(top);
+      const end = items.findLastIndex((i) => i === top || i.parent === tk);
+      items.splice(end + 1, 0, ...block);
+      return;
+    }
+  }
+  const at = items.findIndex((i) => !i.parent && i.section === item.section && isOpen(i));
+  items.splice(at < 0 ? 0 : at, 0, ...block);
 }
 
 function moveTop(items, item) {
-  const index = items.indexOf(item);
-  items.splice(index, 1);
-  const at = items.findIndex((i) => i.section === item.section && isOpen(i));
-  items.splice(at < 0 ? 0 : at, 0, item);
+  const k = keyOf(item);
+  const block = [item, ...items.filter((i) => i.parent === k)];
+  for (const b of block) items.splice(items.indexOf(b), 1);
+  const at = items.findIndex((i) => !i.parent && i.section === item.section && isOpen(i));
+  items.splice(at < 0 ? 0 : at, 0, ...block);
 }
 
 function clearMeta(item) {
@@ -306,7 +396,7 @@ const SORTS = {
 
 // A task captured on a future date is deferred: it stays out of every list (and away from agents) until that day, when
 // its capture date also starts its 10-day expiry clock. Only the Deferred state and search show it before then.
-export const isDeferred = (item, today) => isOpen(item) && !!item.captured && item.captured > today;
+export const isDeferred = (item, today) => isOpen(item) && ((!!item.captured && item.captured > today) || (!!item.parent_deferred && !item.captured && !item.by && !item.on));
 
 // The State filter. Open is what the lists show by default; the rest narrow it or show what left it.
 export const STATES = [['open', 'Open'], ['pending', 'To do'], ['started', 'Started'], ['partial', 'Partly done'], ['overdue', 'Overdue'],
@@ -316,7 +406,7 @@ export function inState(item, state, today) {
   if (state === 'open') return live;
   if (state === 'pending') return live && item.state === ' ';
   if (state === 'started') return live && item.state === '>';
-  if (state === 'partial') return item.state === '.' && !item.skip && !isDeferred(item, today);  // open, or waiting in the Done log
+  if (state === 'partial') return item.state === '.' && !item.skip && !isDeferred(item, today) && (item.parent_open !== false || item.section === 'done');
   if (state === 'overdue') return live && !!item.by && item.by < today && !item.estimated;
   if (state === 'deferred') return isDeferred(item, today);
   if (state === 'expired') return isOpen(item) && !!item.expired;
@@ -333,6 +423,6 @@ export function filterSort(items, { tag = '', at = '', sort = 'manual' }) {
 }
 
 export function matches(item, words) {
-  const hay = (item.text + ' ' + (item.body || '')).toLowerCase();
+  const hay = (item.text + ' ' + (item.body || '') + ' ' + (item.parent_text || '')).toLowerCase();
   return words.every((w) => hay.includes(w));
 }

@@ -448,7 +448,7 @@ def agent_api(handler, todo, method, path, query, agent):
         elif sub == 'search':
             q = query.get('q', [''])[0].lower().split()
             data = store.state()
-            items = [i for i in data['items'] if all(w in (i['text'] + i['body']).lower() for w in q)]
+            items = [i for i in data['items'] if all(w in (i['text'] + ' ' + i['body'] + ' ' + i.get('parent_text', '')).lower() for w in q)]
             handler.json({'items': items + store.search_archive(' '.join(q))})
         else:
             handler.deny(404, 'not found')
@@ -482,10 +482,19 @@ def agent_api(handler, todo, method, path, query, agent):
                 raise ValueError(f'agents may use only {sorted(AGENT_OPS)} (delete: only their own untouched additions)')
             if op['type'] == 'state' and op.get('to') == 'x':
                 raise ValueError('agents complete tasks only through a verified run report')
-            if op['type'] == 'add' and (op.get('new') or {}).get('section', 'suggested') not in ('suggested', 'inbox'):
-                raise ValueError('agents add to Suggested or Inbox; the user accepts into Queue')
             if op['type'] == 'add':
-                op.setdefault('new', {})['section'] = op['new'].get('section', 'suggested')
+                new = op.setdefault('new', {})
+                if new.get('parent'):
+                    with store.lock:
+                        store.refresh()
+                        p = store.locate(store.doc, new['parent'])
+                    if p.section not in ('suggested', 'inbox'):
+                        raise ValueError('agents add subtasks to Suggested or Inbox; the user accepts into Queue')
+                    new['section'] = p.section
+                elif new.get('section', 'suggested') not in ('suggested', 'inbox'):
+                    raise ValueError('agents add to Suggested or Inbox; the user accepts into Queue')
+                else:
+                    new['section'] = new.get('section', 'suggested')
         handler.json({'results': store.apply(ops, device=agent, who='agent'), 'rev': store.rev})
     elif sub == 'card':
         handler.json(todo.card(body, agent))

@@ -8,7 +8,9 @@
 ## Dec 2026 Queue                   ← a month's queue; the newest month is first
 - Queue                             ← groups: Queue, Suggested, Inbox (any other group name is kept as is)
   - [ ] P1: By 14 Dec 2026? @Codex #Script Do the thing <!-- id:k3m9qa -->
-    - detail lines, links, nested items (all indented deeper belong to the task)
+    - detail lines, links (non-checkbox lines indented deeper belong to the task)
+    - [ ] A subtask <!-- id:m8p2rx -->                  ← one level of subtasks, with all task fields & actions
+      - subtask details
     - #RESULT @Codex 11 Dec 2026: summary https://…/view?f=…   ← added by agent runs
 ## Dec 2026                         ← that month's done log
 - 11 Dec 2026                       ← one group per day, newest first; new completions go at the top
@@ -21,6 +23,7 @@
 - Agents: `@Codex`, `@Claude`, `@ChatGPT`. Tags: `#PREP`, `#RESULT`, `#ANS`, `#SKIP`, `#DROP`, `#QUEUE`, `#KEEP`, plus any `#Word`.
 - Deferral: a capture date in the future (`- [ ] 20 Dec 2026. …`) hides the task from Queue, Inbox, Today, the tab counts and agents' `ready` until that date. The date control's Start option sets that date (Remind and Due set `On`/`By`). State → Deferred lists them, and search finds them. Its 10 days before expiry count from that date. `On DATE.` stays a reminder (shown now, pushed then), not a deferral.
 - Expiry: open Queue items that have only a capture date are hidden as expired after 10 days. The first 20 open Queue items (newest month first, in file order) never expire, so moving an idea to the top, in the app or by hand, keeps it until newer items push it down. Expired items stay in the file and are listed under State → Expired. Undated items in an older month's queue count from that month's last day. Items with `On`, `By`, `#PREP` or `#KEEP`, and anything in Inbox or Suggested, never expire. Keep adds `#KEEP`.
+- Subtasks: any checkbox item (`- [ ]`, `- [>]`, `- [.]`, `- [x]`) indented one level beneath a task is a subtask (Google Tasks style, 1 level deep; deeper lines beneath a subtask are that subtask's details). Subtasks support priorities, dates (`Start`, `Remind`, `Due`), `@tags`, `#tags`, `#SKIP`, `#RESULT`, history, links, drag reordering, and agent runs. Completing or skipping a subtask updates it in place under its parent in `@todo.md` (hidden behind a `N finished` toggle in Open view); completing or skipping the parent moves the parent and all its subtasks together to the Done log while preserving each subtask's state. Indenting (`Alt+→` / `]`) or promoting (`Alt+←` / `[`) shifts the line's Markdown indent by 2 spaces, matching hand edits in VS Code.
 - Lines the parser does not understand stay as they are. An unchanged file round-trips byte for byte, tested on the real file, its archive, weekly-tasks.md and agent-queue.md.
 
 ## Identity

@@ -88,7 +88,7 @@ def fingerprint(text):
 @dataclass
 class Item:
     start: int              # first line index
-    end: int                # one past the last line
+    end: int                # one past the last line (including any subtasks)
     indent: int
     state: str | None       # ' ', 'x', '.', '>' or None for a plain note
     text: str               # first line after "- [ ] ", without newline (includes any ID comment)
@@ -99,10 +99,22 @@ class Item:
     id: str | None = None
     fp: str = ''
     meta: dict = field(default_factory=dict)
-    queue_rank: int | None = None  # position among open Queue items, newest month first
+    queue_rank: int | None = None  # position among open top-level Queue items, newest month first
+    parent: 'Item | None' = None
+    children: list = field(default_factory=list)
+
+    def own_lines(self, lines):
+        if not self.children:
+            return lines[self.start + 1:self.end]
+        out, pos = [], self.start + 1
+        for child in self.children:
+            out.extend(lines[pos:child.start])
+            pos = child.end
+        out.extend(lines[pos:self.end])
+        return out
 
     def body(self, lines):
-        return lines[self.start + 1:self.end]
+        return self.own_lines(lines)
 
     def markdown(self, lines):
         return ''.join(lines[self.start:self.end])
@@ -160,11 +172,17 @@ def _meta_of(text, body_text):
     if m := SKIP_RE.match(plain):
         meta['skip'] = m[1].upper()
         rest = plain[m.end():]
-        # "#SKIP Not interested. P2: 10 Dec ..." → reason up to the original text's start
+        # "#SKIP Not interested. P2: 10 Dec ..." → reason up to the original text's start (or first sentence for undated tasks)
         lead = re.search(r'(?:^|(?<=\s))(?:P[0-3]: |' + DATE + r'\.|By |On |@)', rest)
-        reason = rest[:lead.start()] if lead else ''
+        if lead:
+            reason = rest[:lead.start()]
+            rest = rest[lead.start():]
+        elif dm := re.match(r'^([^.\n]{1,120})\.\s+(?=\S)', rest):
+            reason = dm[1]
+            rest = rest[dm.end():]
+        else:
+            reason = ''
         meta['reason'] = reason.strip().rstrip('.').strip()
-        rest = rest[lead.start():] if lead else rest
     if m := PRIORITY_RE.match(' ' + rest[:8]):
         meta['priority'] = int(m[1])
     if m := CAPTURE_RE.match(rest):
@@ -265,17 +283,51 @@ def parse(text):
             content = m[3]
             idm = ID_RE.search(content) if '<!-- id:' in content else None
             section = group.kind if group else 'other'
-            body_text = ''.join(lines[i + 1:j])
-            item = Item(i, j, ind, m[2], content, section, group.label if group else '', group.month if group else month,
-                        done_date=group.done_date if group else None, id=idm[1] if idm else None,
-                        fp=fingerprint(content))
-            item.meta = meta_of(content, body_text)
+            glabel = group.label if group else ''
+            gmonth = group.month if group else month
+            gdone = group.done_date if group else None
+            item = Item(i, j, ind, m[2], content, section, glabel, gmonth,
+                        done_date=gdone, id=idm[1] if idm else None, fp=fingerprint(content))
+            # Subtasks: nested checkbox items one level under a group item (including plain-bullet headings).
+            sub_ind = None
+            sk = i + 1
+            while sk < j:
+                if ind < indent[sk] <= ind + 4 and '- [' in lines[sk]:
+                    sm = ITEM_RE.match(lines[sk])
+                    if sm and sm[2] is not None and (sub_ind is None or indent[sk] == sub_ind):
+                        if sub_ind is None:
+                            sub_ind = indent[sk]
+                        sj = sk + 1
+                        while sj < j:
+                            if lines[sj].strip() == '':
+                                p = sj
+                                while p < j and lines[p].strip() == '':
+                                    p += 1
+                                if p < j and indent[p] > sub_ind:
+                                    sj = p
+                                    continue
+                                break
+                            if indent[sj] > sub_ind:
+                                sj += 1
+                                continue
+                            break
+                        sc = sm[3]
+                        sidm = ID_RE.search(sc) if '<!-- id:' in sc else None
+                        sub = Item(sk, sj, sub_ind, sm[2], sc, section, glabel, gmonth,
+                                   done_date=gdone, id=sidm[1] if sidm else None, fp=fingerprint(sc), parent=item)
+                        sub.meta = meta_of(sc, ''.join(lines[sk + 1:sj]))
+                        item.children.append(sub)
+                        sk = sj
+                        continue
+                sk += 1
+            item.meta = meta_of(content, ''.join(item.own_lines(lines)))
             items.append(item)
+            items.extend(item.children)
             i = j
             continue
         i += 1
     close_group(n)
-    for rank, item in enumerate(i for i in items if i.section == 'queue' and is_open(i)):
+    for rank, item in enumerate(i for i in items if i.parent is None and i.section == 'queue' and is_open(i)):
         item.queue_rank = rank
     return Doc(lines, items, groups, headings, newline)
 
@@ -287,9 +339,14 @@ def expired(item, today, days=EXPIRY_DAYS, top=KEEP_TOP):
     meta = item.meta
     if item.state not in (' ', '>', '.', None) or item.section != 'queue' or 'skip' in meta:
         return False
+    if any(k in meta for k in ('by', 'on', 'prep')) or 'KEEP' in meta.get('tags', ()):
+        return False
+    if item.parent is not None:
+        return expired(item.parent, today, days=days, top=top)
     if item.queue_rank is not None and item.queue_rank < top:
         return False
-    if any(k in meta for k in ('by', 'on', 'prep')) or 'KEEP' in meta.get('tags', ()):
+    if any(is_open(c) and (any(k in c.meta for k in ('by', 'on', 'prep')) or 'KEEP' in c.meta.get('tags', ()))
+           for c in item.children):
         return False
     captured = meta.get('captured')
     if captured:
@@ -305,11 +362,24 @@ def expired(item, today, days=EXPIRY_DAYS, top=KEEP_TOP):
 
 def deferred(item, today):
     """A task captured on a future date stays out of lists and away from agents until that day. Mirrors model.js isDeferred."""
+    if not is_open(item):
+        return False
     captured = item.meta.get('captured')
-    return is_open(item) and bool(captured) and captured > today.isoformat()
+    if captured:
+        return captured > today.isoformat()
+    if item.parent is not None and not any(k in item.meta for k in ('by', 'on')):
+        p_cap = item.parent.meta.get('captured')
+        return bool(p_cap) and p_cap > today.isoformat() if item.parent.state is None else deferred(item.parent, today)
+    return False
+
+
+def parent_allows_open(parent):
+    return parent.state in (' ', '>', '.', None) and 'skip' not in parent.meta and parent.section in ('queue', 'inbox', 'suggested')
 
 
 def is_open(item):
+    if item.parent is not None and not parent_allows_open(item.parent):
+        return False
     return item.state in (' ', '>', '.') and 'skip' not in item.meta and item.section in ('queue', 'inbox', 'suggested')
 
 
@@ -492,12 +562,30 @@ def parse_capture(text):
     return ['\n'.join(rows_).rstrip() for rows_ in items if rows_ and rows_[0].strip()]
 
 
+def key_of(item):
+    if item.id:
+        return item.id
+    if item.parent is not None:
+        return f'fp:{key_of(item.parent)}:{item.fp}'
+    return 'fp:' + item.fp
+
+
 def item_json(item, lines, today=None):
     """What the browser and agents see for one item."""
-    data = {'key': item.id or 'fp:' + item.fp, 'id': item.id, 'fp': item.fp, 'state': item.state,
-            'text': strip_id(item.text), 'body': ''.join(lines[item.start + 1:item.end]),
+    data = {'key': key_of(item), 'id': item.id, 'fp': item.fp, 'state': item.state,
+            'text': strip_id(item.text), 'body': ''.join(item.own_lines(lines)),
             'section': item.section, 'group': item.group, 'month': item.month, 'line': item.start + 1,
             'indent': item.indent, **item.meta}
+    if item.parent is not None:
+        p = item.parent
+        data['parent'] = key_of(p)
+        data['parent_text'] = strip_id(p.text)
+        data['parent_open'] = parent_allows_open(p)
+        if p.state is None:
+            data['parent_note'] = True
+        p_def = (bool(p.meta.get('captured')) and p.meta['captured'] > today.isoformat()) if (today and p.state is None) else (today and deferred(p, today))
+        if p_def:
+            data['parent_deferred'] = True
     mentions = sorted(set(MENTION_RE.findall(strip_id(item.text))))
     if mentions:
         data['mentions'] = mentions
