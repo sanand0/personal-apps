@@ -263,6 +263,7 @@ class Http(unittest.TestCase):
         cfg.update(docs=local_docs, cache=tmp / 'cache', db=tmp / 'state.sqlite', host='plutonium', users=[cls.USER],
                    origin=cls.ORIGIN, upstreams=[{'name': 'graphene', 'url': f'http://127.0.0.1:{cls.upstream.server_port}'}])
         cfg.update(home_origin='https://plutonium.example', tailrun_origin='https://plutonium.example:10000',
+                   ai_origin='https://plutonium.example:9931',
                    swipe=tmp / 'swipe', chats_data=tmp / 'chats', todo={'enabled': False})
         cls.svc = acv.Service(cfg)
         cls.svc.refresh_local()
@@ -332,6 +333,8 @@ class Http(unittest.TestCase):
         for path, target in [
             ('/chats/listen.html?chat=abc', self.ORIGIN + '/chats/listen.html?chat=abc'),
             ('/swipe?view=history', self.ORIGIN + '/swipe/?view=history'),
+            ('/ai', 'https://plutonium.example:9931/'),
+            ('/ai/', 'https://plutonium.example:9931/'),
             ('/tailrun/editor/?x=1', 'https://plutonium.example:10000/tailrun/editor/?x=1'),
         ]:
             status, headers, _ = self.req('GET', path, headers=home)

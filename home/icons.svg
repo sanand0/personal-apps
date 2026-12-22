@@ -14,4 +14,7 @@
   <symbol id="folder" viewBox="0 0 24 24">
     <path d="M3 18V6h6l2 3h9v2m-17 7 3-7h16l-3 7H3Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
   </symbol>
+  <symbol id="ai" viewBox="0 0 24 24">
+    <path d="M11 4c.8 5 2.2 6.4 7 7.2-4.8.8-6.2 2.2-7 7.2-.8-5-2.2-6.4-7-7.2C8.8 10.4 10.2 9 11 4Zm7.5 11.5v5M16 18h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
 </svg>

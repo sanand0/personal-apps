@@ -72,6 +72,8 @@ def load_config(path: str | None = None) -> dict:
     cfg.setdefault('origin', '')
     cfg.setdefault('home_origin', '')
     cfg.setdefault('tailrun_origin', '')
+    # llama-server (local models) on its own port, so model output can't read the launcher's /~/ files
+    cfg.setdefault('ai_origin', cfg['home_origin'] and cfg['home_origin'].rstrip('/') + ':9931')
     cfg.setdefault('swipe', '~/Dropbox/Apps/swipe')
     cfg.setdefault('upstreams', [])
     cfg.setdefault('todo', {})
@@ -1049,6 +1051,8 @@ def make_handler(svc: Service):
             group = path.split('/')[1] if path.startswith('/') else ''
             if group in ('chats', 'swipe', 'todo') and (path == f'/{group}/api' or path.startswith(f'/{group}/api/')):
                 return self.deny(404, 'not found')
+            if path in ('/ai', '/ai/') and cfg['ai_origin']:
+                return self.redirect(cfg['ai_origin'] + '/', url)
             if app_paths.get(group):
                 target = path if path != f'/{group}' else path + '/'
                 return self.redirect(app_paths[group] + target, url)

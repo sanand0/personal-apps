@@ -10,12 +10,13 @@ Private tools on Plutonium. Chats reads and plays AI conversations. Swipe record
 | [TODO](https://plutonium.tail87dc61.ts.net:8443/todo/) | Tasks, reminders, habits, checklists and agent work on @todo.md |
 | [Swipe](https://plutonium.tail87dc61.ts.net:8443/swipe/) | Decide, comment and review |
 | [Tailrun](https://plutonium.tail87dc61.ts.net:10000/tailrun/) | Existing command runner on its own origin |
+| [AI](https://plutonium.tail87dc61.ts.net/ai) | Local models: redirects to llama-server on port 9931 |
 
 The existing loopback Python server on Plutonium port 8768 handles the launcher and apps. It selects the route by the exact Host forwarded by Tailscale. Port 443 serves the launcher and redirects, and direct mounts such as `/~/` take precedence. Both app UIs and data APIs live on 8443. Tailrun still listens on loopback 8767, with HTTPS port 10000. Tailscale Serve stays tailnet-only.
 
 ## Edit the launcher
 
-Edit the JSON inside the `shortcuts` element in [home/index.html](home/index.html), then `just deploy`. Reorder groups and shortcuts by moving their JSON entries. Each shortcut needs `name` and `url`. Optional `icon` values are `chats`, `todo`, `swipe`, `terminal` and `folder`. A group with icons or descriptions uses cards. URLs can be relative paths or full HTTP(S) URLs.
+Edit the JSON inside the `shortcuts` element in [home/index.html](home/index.html), then `just deploy`. Reorder groups and shortcuts by moving their JSON entries. Each shortcut needs `name` and `url`. Optional `icon` values are `chats`, `todo`, `swipe`, `terminal`, `folder` and `ai`. A group with icons or descriptions uses cards. URLs can be relative paths or full HTTP(S) URLs.
 
 The launcher's origin also serves the file viewer (`home/view.*`): `/view?f=/~/path#L10-L20` shows a text file from the `/~/` mount with line numbers, light syntax colour and highlighted lines (click a number to link it, Shift+click for a range). It sits on the mount's own origin, so it fetches files without CORS, and refuses anything outside `/~/`.
 
