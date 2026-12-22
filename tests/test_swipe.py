@@ -3,6 +3,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from swipe_calibration import report
 from swipe_store import JournalError, SwipeStore, encoded, parse_deck
 
 
@@ -93,6 +94,35 @@ class SwipeTest(unittest.TestCase):
         undo = self.event('evt-2', seen=1, op='undo', target='evt-1')
         next_event = reopened.sync(1, [undo], device_name='Kitchen tablet', **identity)['events'][0]
         self.assertEqual((next_event['target'], next_event['device_name']), ('evt-1', 'Kitchen tablet'))
+
+    def test_prediction_rides_in_the_snapshot_without_changing_the_revision(self):
+        guess = {'option': 'a', 'confidence': 0.7, 'reason': 'You pick the quicker win.'}
+        card = self.write_deck(prediction=guess)
+        self.assertEqual(card['prediction'], guess)
+        self.assertEqual(card['rev'], self.card['rev'])
+        vote = self.store.sync(0, [self.event(snapshot=card, rev=card['rev'])])['events'][0]
+        self.assertEqual(vote['snapshot']['prediction'], guess)
+        self.assertEqual(SwipeStore(self.root, self.cache).sync(0)['events'], [vote])
+        for bad in [guess | {'option': 'c'}, guess | {'confidence': 0}, guess | {'confidence': True},
+                    guess | {'reason': ' '}, {'option': 'a', 'confidence': 0.7}, guess | {'extra': 1}]:
+            with self.assertRaisesRegex(ValueError, 'prediction|text'):
+                parse_deck(encoded(dict(id='x', question='Q', a='A', b='B', prediction=bad)) + b'\n')
+
+    def test_calibration_scores_first_votes_from_the_journal(self):
+        guess = {'option': 'a', 'confidence': 0.8, 'reason': 'Quicker win'}
+        card = self.write_deck(prediction=guess, category='Work', tags=['unblock: article', 'todo:t1'])
+        at = lambda minute: f'2026-12-08T09:{minute:02}:00+08:00'
+        self.store.sync(0, [self.event('mistap', snapshot=card, rev=card['rev'], option='a', time=at(1)),
+                            self.event('undo', op='undo', target='mistap', snapshot=card, rev=card['rev'], time=at(2)),
+                            self.event('first', snapshot=card, rev=card['rev'], time=at(3)),
+                            self.event('changed', snapshot=card, rev=card['rev'], option='a', time=at(4)),
+                            self.event('why', op='comment', comment='Wanted depth', snapshot=card, rev=card['rev'], time=at(5))])
+        result = report(self.root, misses=5)
+        self.assertEqual((result['count'], result['hits'], result['expected'], result['brier']), (1, 0, 0.8, 0.64))
+        self.assertEqual(result['by_purpose'][0]['group'], 'unblock')
+        self.assertEqual(result['by_confidence'][0]['group'], '80%+')
+        miss, = result['recent_misses']
+        self.assertEqual((miss['predicted'], miss['chose'], miss['comment']), ('First', 'Second', 'Wanted depth'))
 
     def test_preserve_concurrent_answers_against_old_revision(self):
         self.write_deck(question='Revised after both went offline?')

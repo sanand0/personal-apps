@@ -1,4 +1,4 @@
-import { FILTERS, browse, cardKey, empty, nextPending, project } from './model.js';
+import { FILTERS, accuracy, browse, cardKey, empty, nextPending, project, scored } from './model.js';
 import { db, mediaUrl, sync } from './sync.js';
 import { element, home, markdown, reference } from './markdown.js';
 import { deviceName, initializeDevice, openDeviceNameDialog } from '/shared/device.js';
@@ -68,6 +68,27 @@ const clock = (at) => new Date(at).toLocaleString([], Date.now() - at < 864e5
   ? { hour: 'numeric', minute: '2-digit' } : { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const answer = (event) => ({ vote: event.answer, skip: 'Skipped' })[event.op] ?? 'Undecided';
 const toggleSkip = (card, entry) => act(card, entry?.skipped ? 'undecide' : 'skip');
+// The prediction isn't in the revision, so a revised guess must still rebuild the card that votes with it.
+const version = (card) => card.rev + JSON.stringify(card.prediction ?? '');
+const percent = (value) => `${Math.round(value * 100)}%`;
+
+// After your first vote: what the AI guessed, how sure it was, whether it matched, and why.
+function predictionReveal(card) {
+  const section = element('section', undefined, 'reveal prediction');
+  const verdict = element('p', '', 'verdict');
+  const reason = element('p', '', 'why');
+  section.append(element('h3', 'AI predicted'), verdict, reason);
+  section.hidden = true;
+  section.show = (score) => {
+    section.hidden = !score;
+    if (!score) return;
+    section.dataset.hit = score.hit;
+    verdict.replaceChildren(element('strong', score.option === 'equal' ? 'Equal' : card[score.option]),
+      ` · ${percent(score.confidence)} sure · ${score.hit ? '✓ Matched your first choice' : '✗ Your first choice differed'}`);
+    reason.textContent = score.reason;
+  };
+  return section;
+}
 
 function sourceLabel(href) {
   try {
@@ -87,7 +108,7 @@ function sourceLabel(href) {
 function decision(card) {
   const node = element('article', undefined, 'card');
   node.dataset.key = cardKey(card);
-  node.dataset.rev = card.rev;
+  node.dataset.rev = version(card);
   const meta = element('div', undefined, 'meta');
   const where = element('span');
   meta.append(element('span', card.category ?? '', 'category'), where);
@@ -150,6 +171,8 @@ function decision(card) {
     reveal.append(element('h3', 'After your choice'), markdown(card.reveal, card.missing));
     node.append(reveal);
   }
+  const guess = predictionReveal(card);
+  node.append(guess);
   node.update = (entry, label = '') => {
     node.entry = entry;
     where.textContent = label;
@@ -162,6 +185,11 @@ function decision(card) {
     when.textContent = [resolved, trail && `Changes: ${trail}`].filter(Boolean).join(' · ');
     if (document.activeElement !== note && !pause) note.value = entry?.comment ?? '';
     if (reveal) reveal.hidden = !entry?.option;
+    // Shown once you've voted, even if you later undecide: you've already seen it.
+    const score = scored(entry);
+    guess.show(score);
+    // A miss is where your reason teaches the most.
+    note.placeholder = score && !score.hit ? 'Why not the AI’s guess? Add a comment…' : 'Add a comment…';
   };
   attachSwipe(node);
   return node;
@@ -257,7 +285,7 @@ function renderCard(filter, category) {
     content.replaceChildren(empty);
     return;
   }
-  if (!node || node.dataset.key !== cardKey(card) || node.dataset.rev !== card.rev) {
+  if (!node || node.dataset.key !== cardKey(card) || node.dataset.rev !== version(card)) {
     if (node) node.flush();
     node = decision(card);
     content.replaceChildren(node);
@@ -282,12 +310,14 @@ function historyRow(entry) {
   }
   const trail = entry.choices.length > 1 ? entry.choices.map(answer).join(' → ') : '';
   const replaced = !current && (state.cards.some((card) => card.id === entry.snapshot.id) ? 'Earlier version' : 'No longer in the deck');
+  const score = scored(entry);
+  const guess = score && `AI guess ${score.hit ? '✓' : '✗'} ${percent(score.confidence)}`;
   // Category leads the question; question, answer and comment show in full.
   const question = element('span', undefined, 'question');
   if (entry.snapshot.category) question.append(element('span', entry.snapshot.category, 'category'), ' ');
   question.append(entry.snapshot.question);
   row.append(question, element('span', entry.vote?.answer ?? (entry.skipped ? 'Skipped' : 'Undecided'), 'answer'),
-    element('span', [clock(entry.touched), trail, replaced].filter(Boolean).join(' · '), 'when'));
+    element('span', [clock(entry.touched), trail, replaced, guess].filter(Boolean).join(' · '), 'when'));
   if (entry.comment) row.append(element('span', entry.comment, 'comment'));
   const item = element('li');
   item.append(row);
@@ -305,7 +335,10 @@ function renderHistory(category, filter, now) {
   const focused = document.activeElement?.closest?.('.history .row')?.dataset.key;
   const list = element('ol', undefined, 'history');
   list.append(...entries.map(historyRow));
-  content.replaceChildren(list);
+  // Calibration at a glance, for whatever the filter and category show.
+  const { count, hits, expected } = accuracy(entries);
+  content.replaceChildren(...(count ? [element('p', `The AI guessed your first choice on ${hits} of ${count} cards `
+    + `(${percent(hits / count)}). Its confidence implied ${Math.round(expected * 10) / 10}.`, 'accuracy')] : []), list);
   if (focused) content.querySelector(`.history .row[data-key="${CSS.escape(focused)}"]`)?.focus();
 }
 

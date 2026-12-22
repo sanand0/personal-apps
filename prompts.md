@@ -1,5 +1,15 @@
 # Prompts
 
+## Swipe predictions, 22 Dec 2026
+
+<!-- Claude Duet, on Plutonium -->
+
+On Plutonium, update ~/code/blog/pages/prompts/decision-queue.md to predict my Swipe choices BEFORE I answer, along with a reason. Update ~/code/personal-apps/swipe/ to not show me the prediction or reason beforehand. After I answer, show the prediction and reason. We can use this to measure where AI is able to predict with more accuracy and calibrate. In fact, decision-queue.md could ask me a few questions where AI is most uncertain - to improve the calibration.
+
+FYI, graphene will be down for a while.
+
+Think about my underlying intent here and how best to implement it. Use relevant skills.
+
 ## Sub-TODOs, 20 Dec 2026
 
 <!--

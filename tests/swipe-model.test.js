@@ -41,3 +41,17 @@ test('browse keeps a matching or just-acted-on card, else moves to the next matc
   assert.equal(browse(deck, only('a'), key('c'), true).active.id, 'c', 'anchored after acting on it');
   assert.equal(browse(deck, only(), key('c')).active, undefined, 'empty filter shows no card');
 });
+
+test('a prediction is scored against the first vote, not a later change or a skip', async () => {
+  const { accuracy, scored } = await import('../swipe/model.js');
+  const prediction = { option: 'a', confidence: 0.8, reason: 'Quicker win' };
+  const guessed = { ...card, prediction };
+  const vote = (minute, option, snapshot = guessed) => event('vote', minute, { option, snapshot });
+  assert.equal(scored(entryOf(event('skip', 1, { snapshot: guessed }))), undefined, 'a skip is not scored');
+  assert.equal(scored(entryOf(vote(1, 'b', card))), undefined, 'no guess, no score');
+  const changed = entryOf(vote(1, 'b'), vote(2, 'a'));
+  assert.deepEqual(scored(changed), { ...prediction, chose: 'b', hit: false });
+  const undone = vote(1, 'b');
+  assert.equal(scored(entryOf(undone, event('undo', 2, { target: undone.id }), vote(3, 'a'))).hit, true, 'an undone tap is not the first vote');
+  assert.deepEqual(accuracy([changed, entryOf(vote(1, 'a')), entryOf(event('skip', 1))]), { count: 2, hits: 1, expected: 1.6 });
+});

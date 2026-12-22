@@ -112,6 +112,12 @@ textarea::placeholder { color: var(--muted); }
 .saved { position: absolute; right: .6rem; bottom: .45rem; font: .75rem var(--sans); color: var(--accent); pointer-events: none; }
 .reveal { margin-top: .8rem; border-top: 1px dashed var(--line); padding-top: .5rem; }
 .reveal h3 { font: 700 .8rem var(--sans); color: var(--muted); margin: 0; }
+/* The AI's guess, after your first vote: green when it matched, accent when it missed. */
+.prediction p { margin: .25rem 0 0; }
+.prediction .verdict { font-family: var(--sans); font-size: .9rem; color: var(--ok); }
+.prediction[data-hit="false"] .verdict { color: var(--accent); }
+.prediction .verdict strong { color: var(--ink); }
+.accuracy { margin: .6rem 0 0; font: .85rem var(--sans); color: var(--muted); }
 
 /* History: one scannable row per decision. The answer is the second column; tap to open the card. */
 .history { list-style: none; margin: .6rem 0; padding: 0; display: grid; gap: .35rem; }

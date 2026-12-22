@@ -38,6 +38,21 @@ export function project(state) {
   return { byCard, undo };
 }
 
+// The AI's hidden guess is scored against your first vote: once the guess shows, a later vote isn't independent.
+// The vote's own snapshot holds the guess that was in the deck when you chose. Skips aren't scored.
+export function scored(entry) {
+  const first = entry?.choices.find((event) => event.op === 'vote');
+  const guess = first?.snapshot.prediction;
+  return guess && { ...guess, chose: first.option, hit: guess.option === first.option };
+}
+
+// Hits against what the guesses expected: fewer hits than expected means overconfident.
+export function accuracy(entries) {
+  const scores = entries.map(scored).filter(Boolean);
+  return { count: scores.length, hits: scores.filter((score) => score.hit).length,
+    expected: scores.reduce((sum, score) => sum + score.confidence, 0) };
+}
+
 export const FILTERS = {
   all: () => true,
   pending: (entry) => !entry?.resolved,

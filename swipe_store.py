@@ -71,7 +71,23 @@ def card_fields(row):
                or Path(name).suffix.lower() not in IMAGE_TYPES for name in names):
             raise ValueError('invalid media filename')
         card['media'] = names
+    if 'prediction' in row:
+        card['prediction'] = prediction(row['prediction'])
     return card
+
+
+def prediction(value):
+    """An agent's guess at my first vote: {option: a|b|equal, confidence: (0, 1], reason}.
+
+    Swipe hides it until I vote. It stays out of card_revision on purpose: adding or revising a guess must
+    not change any card's rev, which would break replay of journals written before predictions existed.
+    Each vote's snapshot keeps the guess that was showing, so the journal alone can score it later.
+    """
+    if (not isinstance(value, dict) or set(value) != {'option', 'confidence', 'reason'}
+            or value['option'] not in ('a', 'b', 'equal')
+            or type(value['confidence']) not in (int, float) or not 0 < value['confidence'] <= 1):
+        raise ValueError('invalid prediction')
+    return {'option': value['option'], 'confidence': value['confidence'], 'reason': string(value['reason'], 1000, True)}
 
 
 def card_revision(card, media):
