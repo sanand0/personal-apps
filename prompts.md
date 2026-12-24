@@ -1,5 +1,27 @@
 # Prompts
 
+## Larger TODO box, 24 Dec 2026
+
+<!--
+cd ~/code/personal-apps
+claude --model opus --effort medium
+-->
+
+In the todo/ app, when typing the task on mobile, I sometimes prefer a larger text box, i.e. something that covers most of the screen while I'm typing.
+That's usually when I'm taking notes and am typing multiple bullets. This doesn't happen all the time, though.
+Of course, it's important for me to be able to swipe to scroll and see the other options.
+What's a good way to enable this?
+
+---
+
+Build and deploy.
+
+---
+
+Clean up unnecessary files, config, code, etc. Commit (including prompts.md) and push.
+
+<!-- claude --resume f6c17e2b-c60d-40ec-bd48-39f68fa0dbea -->
+
 ## Swipe predictions, 22 Dec 2026
 
 <!-- Claude Duet, on Plutonium -->

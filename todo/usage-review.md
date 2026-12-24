@@ -20,6 +20,7 @@ cd ~/code/personal-apps && claude --model opus --effort high "$(sed -n '/^## Pro
 | `revert`, `undo` | `type`, `ms` / `age`, `label`, `how` | Changes taken back: mis-taps and accidental swipes |
 | `add-open`, `add-field`, `add`, `add-cancel` | `from` (button, key, share, shortcut), `ms`, `lines`, `chars`, `date`, `priority`, `mentions`, `state`, `result` | How tasks are captured, how long it takes, which options are set while adding, what gets abandoned |
 | `edit-discard` | `task` | Edits thrown away |
+| `tall` | `on`, `task`, `how` | The larger text box on a phone, turned on or off |
 | `search` | `q`, `hits`, `archive` | What you look for; searches that find nothing |
 | `filter`, `sort`, `clear`, `dialog` | `chip`, `on`, `sort`, `view`, `name` | Which controls get used, and which never do |
 | `rage` | `target`, `region` | Three taps on the same thing within 1.5 s: something did not respond |

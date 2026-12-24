@@ -21,6 +21,7 @@ const drafts = {};              // key -> unsaved text in an open task's editor 
 const recoveryDrafts = {};
 let newTask = null;             // {section, state, pre, result, at, from}: the task being added, open at the top of its list (key NEW)
 const NEW = 'new';
+let tallEditor = false;         // on a phone: the text box fills most of the screen, until this edit ends
 const showMore = {};
 const expandedDoneSubtasks = new Set();  // parent key -> show its completed/skipped subtasks inline in Open view
 let filters = { state: 'open', tag: '', at: '' }, sort = 'manual', query = '', archive = { q: '', items: [] };
@@ -450,6 +451,7 @@ const ICONS = {
   outdent: '<path d="M4 5h12M9 10h7M9 15h7M7 8.5l-3 3 3 3"/>',
   keep: '<path d="M6 3h8v14l-4-3-4 3z"/>',
   collapse: '<path d="m5 12.5 5-5 5 5"/>',
+  tall: '<path d="M11.5 3.5h5v5M16.5 3.5l-5.5 5.5M8.5 16.5h-5v-5M3.5 16.5 9 11"/>',
 };
 function iconButton(name, label, fn, cls = '') {
   const btn = element('button', undefined, 'tool ' + cls);
@@ -532,6 +534,7 @@ function toggleOpen(key, focusField) {
 }
 
 function startEditing(key) {
+  tallEditor = false;
   editingKey = key;
   persistDrafts();
   render();
@@ -580,6 +583,7 @@ function openNew(section, text = '', from = how(), parentItem = null, afterItem 
   const afterSub = parentItem?.parent && !afterItem ? parentItem : afterItem;
   section = topParent ? topParent.section : (section || (route().view === 'inbox' ? 'inbox' : 'queue'));
   if (!newTask || !!newTask.parent !== !!topParent || (topParent && newTask.parent !== keyOf(topParent))) {
+    tallEditor = false;
     track('add-open', { section, subtask: !!topParent, from });
     newTask = { section, state: ' ', pre: '', result: '', at: Date.now(), from,
       ...(topParent ? { parent: keyOf(topParent), after: afterSub ? keyOf(afterSub) : null } : {}) };
@@ -600,7 +604,9 @@ function openNew(section, text = '', from = how(), parentItem = null, afterItem 
   if (area) {
     area.focus({ preventScroll: true });
     area.setSelectionRange(area.value.length, area.value.length);
-    area.closest('.task').scrollIntoView({ block: 'nearest', behavior: motion() ? 'smooth' : 'auto' });
+    // On a phone the open task can be taller than the screen, so bring the text box itself into view.
+    const target = matchMedia('(max-width: 47.99rem)').matches ? area : area.closest('.task');
+    target.scrollIntoView({ block: 'nearest', behavior: motion() ? 'smooth' : 'auto' });
   }
 }
 
@@ -860,7 +866,7 @@ function panel(item) {
     nodes.push(crumb);
   }
   if (editingKey === key || drafts[key] != null) {
-    const area = element('textarea', undefined, 'edit');
+    const area = element('textarea', undefined, 'edit' + (tallEditor ? ' tall' : ''));
     area.value = drafts[key] ?? editable(item);
     area.dataset.field = 'text';
     area.autocomplete = 'off';
@@ -894,7 +900,19 @@ function panel(item) {
     cancelBtn.type = 'button';
     cancelBtn.title = 'Esc';
     cancelBtn.onclick = (e) => { e.stopPropagation(); stopEditing(key, false); };
-    actions.append(saveBtn, cancelBtn);
+    const tallBtn = iconButton('tall', 'Larger text box', () => {
+      tallEditor = !tallEditor;
+      track('tall', { on: tallEditor, task: key, how: how() });
+      tallBtn.ariaPressed = String(tallEditor);
+      // A re-render keeps the box being typed in, so it may not be the one created here.
+      const box = tallBtn.closest('.task').querySelector('textarea.edit');
+      const before = box.offsetHeight;
+      box.classList.toggle('tall', tallEditor);
+      // A long note is already tall: leave the page where the cursor is.
+      if (box.offsetHeight !== before) box.scrollIntoView({ block: tallEditor ? 'start' : 'nearest' });
+    }, 'tall-toggle');
+    tallBtn.ariaPressed = String(tallEditor);
+    actions.append(saveBtn, cancelBtn, tallBtn);
     // These buttons leave the focus in the box, so no blur-save runs before their own click.
     actions.addEventListener('mousedown', (e) => e.preventDefault());
     if (item.isNew && !item.parent) actions.append(segmented('Add to', [['queue', 'Queue'], ['inbox', 'Inbox']], item.section, (s) => {

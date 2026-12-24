@@ -111,6 +111,10 @@ Both limits were tested by asking each agent to break them; the shell command, t
 
 `~/Dropbox/notes/habits.md`: one `- Name. Daily.` / `Weekly on Sat.` / `Every 3 days.` line per habit; ticks are journalled, so a habit is never duplicated. `~/Dropbox/notes/todo-checklists.md`: `## Name` sections of checkboxes; Reset unchecks every item. `weekly-tasks.md` shows as a resettable list; `agent-queue.md` is read-only here.
 
+## Typing on a phone
+
+Under 48rem the text box grows with its text and never scrolls inside, so a swipe on it scrolls the page to the options below. The ⤢ button beside Save makes it at least 70% of the visible height; that ends with the edit. The Save row sticks above the tab bar, and `scroll-padding-bottom` keeps the line being typed clear of it.
+
 ## Tests
 
 `just test` runs the unit tests (`tests/test_todo.py`, including a real-copy test) and the model tests. `node tests/todo-e2e.mjs URL COPY_OF_TODO SHOTS_DIR` drives a laptop and a phone context through Edge's CDP port 9222 against a server whose `todo.file` is a copy. It refuses the real file.

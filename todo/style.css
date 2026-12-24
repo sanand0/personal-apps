@@ -296,6 +296,20 @@ details.banner:not([open]) summary { white-space: nowrap; overflow: hidden; text
 .edit-actions .seg { margin-left: auto; }
 textarea.edit { display: block; width: 100%; font: 1rem/1.45 var(--serif); padding: .35rem .5rem; margin: -.2rem 0 0 -.1rem; border: 1px solid var(--line);
   border-radius: .5rem; background: var(--bg); field-sizing: content; min-height: 2.2rem; max-height: 50vh; resize: vertical; }
+.tall-toggle span { display: none; }
+@media (min-width: 48rem) { .tall-toggle { display: none; } }
+/* On a phone the box grows with its text and never scrolls inside, so a swipe on it scrolls the page to the options below.
+   Save stays in reach above the tab bar, and scroll-padding keeps the line being typed clear of both. */
+@media (max-width: 47.99rem) {
+  html:has(.edit-actions) { --bar: calc(var(--tab-h) + .5rem + 1px + env(safe-area-inset-bottom)); scroll-padding-bottom: calc(var(--bar) + 5rem); }
+  body:has(.task[data-key=new]) #add { display: none; }
+  textarea.edit { max-height: none; resize: none; scroll-margin-top: .5rem; }
+  textarea.edit.tall { min-height: 70dvh; }
+  .edit-actions { position: sticky; bottom: var(--bar); z-index: 2; gap: .2rem; padding: .3rem 0; margin-top: .3rem; background: var(--surface); }
+  .edit-actions button, .edit-actions .seg button { padding-inline: clamp(.3rem, 5vw - .68rem, .55rem); }
+  .edit-actions .tall-toggle { min-width: 40px; justify-content: center; border-color: var(--line); background: none; }
+  .edit-actions .tall-toggle[aria-pressed=true] { background: var(--selected); color: var(--ink); border-color: var(--accent); }
+}
 .fields { display: grid; grid-template-columns: auto 1fr; gap: .45rem .7rem; align-items: center; margin-top: .6rem; }
 .field { display: contents; }
 .field .label { font-size: .72rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); align-self: start; line-height: 34px; }

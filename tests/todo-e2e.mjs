@@ -291,6 +291,63 @@ try {
     await fileUntil((t) => !t.includes('E2E phone add'), 'delete did not reach the file');
   });
 
+  await step('phone: a long note grows, swipes scroll the page, and the larger box keeps focus', async () => {
+    const size = (height) => phone.call('Emulation.setDeviceMetricsOverride', { width: 393, height, deviceScaleFactor: 2, mobile: true });
+    const area = '.task[data-key=new] textarea.edit', toggle = '.task[data-key=new] .tall-toggle', save = '.task[data-key=new] .edit-actions .primary';
+    const hit = (selector) => phone.evaluate(`(() => { const e = document.querySelector('${selector}'), b = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)); })()`);
+    const box = () => phone.evaluate(`(() => { const e = document.querySelector('${area}'), b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, height: b.height, inner: e.scrollHeight - e.clientHeight, focused: document.activeElement === e, actions: document.querySelector('.edit-actions').getBoundingClientRect().top, y: scrollY, h: innerHeight }; })()`);
+    await size(500);  // as with the keyboard open
+    try {
+      await phone.evaluate('scrollTo(0, 1500)');
+      await phone.evaluate(`document.getElementById('add').click()`);
+      await phone.wait(`document.activeElement?.matches('${area}')`, 'new task focused');
+      await delay(800);
+      const small = await box();
+      assert(small.top >= 0 && small.bottom < small.actions + 12, `the box opened off screen at ${small.top}`);
+      await phone.shot('phone-note-small');
+      await phone.tap(toggle);
+      const tall = await box();
+      await phone.shot('phone-note-tall');
+      assert(small.height < 120 && tall.height >= 0.69 * tall.h, `box ${small.height} -> ${tall.height} of ${tall.h}`);
+      assert(tall.focused, 'the toggle took the focus');
+      assert(await phone.evaluate(`document.querySelector('.edit-actions').offsetHeight < 60`), 'the Save row wraps');
+      assert(await hit(save), 'Save is covered in the tall box');
+      await phone.tap(toggle);
+      const back = await box();
+      assert(back.focused && Math.abs(back.height - small.height) < 2, 'the toggle did not shrink the box');
+      await phone.call('Input.insertText', { text: 'E2E long note' });
+      for (let i = 1; i <= 40; i++) { await phone.key('Enter', { text: '\r' }); await phone.call('Input.insertText', { text: `- bullet ${i}` }); }
+      await delay(300);
+      const long = await box();
+      await phone.shot('phone-note-long');
+      assert(long.inner <= 2, `the box scrolls inside by ${long.inner}`);
+      assert(long.bottom <= long.actions + 12, `the last line (${long.bottom}) is behind the Save row (${long.actions})`);
+      assert(await hit(save), 'Save is covered in a long note');
+      // A swipe that starts on the text moves the page, both ways.
+      const drag = async (from, to) => {
+        await phone.call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 150, y: from }] });
+        for (let i = 1; i <= 10; i++) { await phone.call('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 150, y: from + (to - from) * i / 10 }] }); await delay(16); }
+        await phone.call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await delay(500);
+      };
+      await drag(100, 330);
+      const up = await box();
+      assert(up.y < long.y - 100, `swiping down on the text: ${long.y} -> ${up.y}`);
+      assert(await hit(save), 'Save is out of reach mid-note');
+      await phone.shot('phone-note-mid');
+      await drag(330, 60);
+      await drag(330, 60);
+      assert((await box()).y > up.y + 100, 'swiping up on the text did not scroll the page');
+      await phone.shot('phone-note-options');
+      await phone.tap('.task[data-key=new] .edit-actions .quiet');
+      await phone.tap('#add');
+      assert((await box()).height < 120, 'the next task did not start small');
+      await phone.tap('.task[data-key=new] .edit-actions .quiet');
+    } finally {
+      await size(852);
+    }
+  });
+
   await step('phone: unsaved text survives a reload, for an edit and for a new task', async () => {
     const first = `#content ul.tasks > .task:not(.ghost)`;
     const text = await phone.evaluate(`document.querySelector('${first} .text').textContent`);
