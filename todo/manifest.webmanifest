@@ -9,5 +9,5 @@
   "theme_color": "#f4efe4",
   "icons": [{"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}],
   "share_target": {"action": "/todo/", "method": "GET", "params": {"title": "title", "text": "text", "url": "url"}},
-  "shortcuts": [{"name": "Add a task", "url": "/todo/#/queue?add=1"}, {"name": "Today", "url": "/todo/#/today"}]
+  "shortcuts": [{"name": "Add a task", "url": "/todo/#/queue?add=1"}, {"name": "Today", "url": "/todo/#/today?open=1"}]
 }

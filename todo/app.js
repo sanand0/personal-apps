@@ -2648,6 +2648,9 @@ $('push-test').onclick = async () => {
 
 (async () => {
   local = (await db()) ?? empty();
+  // The app always starts on Queue, also where an installed copy still has its old start page, Today. Reloading Today
+  // stays on it, and the Today shortcut says so in its link (#/today?open=1).
+  if (!sessionStorage.getItem('todo-tab') && location.hash === '#/today') history.replaceState(null, '', `${location.pathname}${location.search}#/queue`);
   // One tab at a time: after a crash the browser reopens them together, and each entry must go to one of them.
   await (navigator.locks ? navigator.locks.request('todo-drafts', restoreDrafts) : restoreDrafts()).catch(() => {});
   // Android share target: text and URLs arrive as query parameters.

@@ -10,6 +10,10 @@ Modify ~/code/personal-apps on LocalMCP2. In the todo app, I would prefer the Qu
 
 Looks good. Commit on LocalMCP2 along with the prompt.md and push.
 
+---
+
+Make sure that when the app is loaded for the first time it opens in the Queue view. That is the default and the starting point, not Today
+
 ## Larger TODO box, 24 Dec 2026
 
 <!--

@@ -700,6 +700,23 @@ try {
     }
   });
 
+  await step('the first load opens Queue, even at the old start page; reloading Today and the Today shortcut show Today', async () => {
+    const load = async (hash, first) => {
+      if (first) await laptop.evaluate(`sessionStorage.clear()`);
+      await laptop.call('Page.navigate', { url: 'about:blank' });
+      await laptop.go(hash);
+      return laptop.evaluate(`document.querySelector('#tabs [aria-current=page]').dataset.view`);
+    };
+    assert.equal(await load('#/today', true), 'queue', 'first load at the old start page');
+    assert.equal(await load('', true), 'queue', 'first load');
+    assert.equal(await load('#/today?open=1', true), 'today', 'Today shortcut');
+    await laptop.go('#/today');
+    await laptop.evaluate(`window.old = true`);
+    await laptop.call('Page.reload', {});
+    await laptop.wait(`!window.old && document.querySelector('#tabs [aria-current=page]')`, 'reload');
+    assert.equal(await laptop.evaluate(`document.querySelector('#tabs [aria-current=page]').dataset.view`), 'today', 'reload');
+  });
+
   await step('accessibility basics: every checkbox and button has a name; tabs mark the current view', async () => {
     await laptop.go('#/queue');
     assert.equal(await laptop.evaluate(`document.querySelector('.top h1 a')?.getAttribute('href')`), './');
