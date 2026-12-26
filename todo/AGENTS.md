@@ -111,9 +111,17 @@ Both limits were tested by asking each agent to break them; the shell command, t
 
 `~/Dropbox/notes/habits.md`: one `- Name. Daily.` / `Weekly on Sat.` / `Every 3 days.` line per habit; ticks are journalled, so a habit is never duplicated. `~/Dropbox/notes/todo-checklists.md`: `## Name` sections of checkboxes; Reset unchecks every item. `weekly-tasks.md` shows as a resettable list; `agent-queue.md` is read-only here.
 
+## Unsaved text
+
+Every keystroke in a task's text, result, skip reason or @tag box goes to IndexedDB (`personal-apps-todo-drafts`) with a strict flush, until it is saved or cancelled. Local storage is not enough: the browser writes it to disk seconds later (up to 15 s behind in a 75 s test), so a crash lost the last lines.
+
+- Each tab has its own entry and holds a Web Lock while it lives. A new page takes over the entries of tabs that are gone, never those of a live tab.
+- A draft remembers the text it started from (`bases` in `app.js`), and saving sends that as `base_text`, so the server merges with changes made elsewhere. If the same line changed, the edit is refused and the text comes back as unsaved, with the file's version beside it.
+- If the draft's task is gone, or had no ID and its first line changed, a banner shows the text with *Add as a new task* and *Discard*.
+
 ## Typing on a phone
 
-Under 48rem the text box grows with its text and never scrolls inside, so a swipe on it scrolls the page to the options below. The ⤢ button beside Save makes it at least 70% of the visible height; that ends with the edit. The Save row sticks above the tab bar, and `scroll-padding-bottom` keeps the line being typed clear of it.
+Under 48rem the text box grows with its text and never scrolls inside, so a swipe on it scrolls the page to the options below. The ⤢ button beside Save makes it at least 70% of the visible height and runs it edge to edge in smaller type (the circle and Collapse step aside); that ends with the edit. The Save row sticks above the tab bar, and `scroll-padding-bottom` keeps the line being typed clear of it.
 
 ## Tests
 

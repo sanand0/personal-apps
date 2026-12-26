@@ -1,4 +1,4 @@
-import { db, empty, getJSON, history as fetchHistory, onRemoteSync, postJSON, searchArchive, sync, waitForChange } from './sync.js';
+import { db, empty, getJSON, history as fetchHistory, onRemoteSync, postJSON, readDrafts, searchArchive, sync, waitForChange, writeDrafts } from './sync.js';
 import {
   addDays, daysBetween, displayText, dueState, filterSort, fmtDate, inState, isDeferred, isOpen, isoDate, keyOf, matches, newId, opId,
   parseMeta, project, ref, relDay, resultOf, retext, setResult, source, splitPrefix, STATES, withCaptureDate,
@@ -17,7 +17,9 @@ let selectedKey, openKey, editingKey, historyKey, histories = {};
 let opened = null, openHow = '';  // the open task, for usage: since when, how far the page scrolled, how many changes
 let syncError = '', syncTimer, backoff = 2000, toastTimer, toastUndo, deferRender = false;
 const ghosts = new Map();       // key -> {afterKey, view, list}: changed this session, still shown where it was
-const drafts = {};              // key -> unsaved text in an open task's editor (survives re-renders and reloads)
+const drafts = {};              // key -> unsaved text in an open task's editor (survives re-renders, reloads and crashes)
+const bases = {};               // key -> the text that draft started from: saving merges with a change made elsewhere since
+const typed = {};               // `key|field` -> {value, was}: unsaved text in a one-line box (result, reason, @tag)
 const recoveryDrafts = {};
 let newTask = null;             // {section, state, pre, result, at, from}: the task being added, open at the top of its list (key NEW)
 const NEW = 'new';
@@ -88,8 +90,9 @@ function openTask(key) {
 // ------------------------------------------------------------------ actions
 
 async function save(update) {
-  local = await db((state) => update(state ?? empty()));
-  // A committed draft leaves local storage only once its operation is in IndexedDB, so a reload never loses it.
+  // A committed draft leaves the disk only once its operation is there, so a reload or a crash never loses it.
+  saving++;
+  try { local = await db((state) => update(state ?? empty())); } finally { saving--; }
   persistDrafts();
   render();
   scheduleSync(150);
@@ -112,7 +115,7 @@ function act(type, item, extra = {}, label) {
         if (g.afterKey === old) g.afterKey = item.id;
         if (g.fromParent === old) g.fromParent = item.id;
       }
-      if (drafts[old] != null) { drafts[item.id] = drafts[old]; delete drafts[old]; }
+      moveDrafts(old, item.id);
       if (openKey === old) openKey = item.id;
       if (opened?.key === old) opened.key = item.id;
       if (selectedKey === old) selectedKey = item.id;
@@ -245,8 +248,10 @@ async function runSync(force = false) {
     const fresh = local.failed.filter((f) => !f.seen);
     if (fresh.length) {
       for (const f of fresh) track('op-failed', { type: f.op.type, op: f.op.id, error: String(f.error).slice(0, 200) });
-      toast(`Couldn't apply: ${fresh.at(-1).error}`);
-      await db((state) => ({ ...state, failed: state.failed.map((f) => ({ ...f, seen: true })) }));
+      items = project(local.state, local.outbox, today());
+      const returned = new Set(fresh.filter((f) => returnText(f.op)).map((f) => f.op.id));
+      toast(returned.size ? 'Not saved: that task changed elsewhere. Your text is kept' : `Couldn't apply: ${fresh.at(-1).error}`);
+      await db((state) => ({ ...state, failed: state.failed.map((f) => ({ ...f, seen: true, dismissed: f.dismissed || returned.has(f.op.id) })) }));
       local = await db();
     }
     if (!deferRender || before !== local.state?.rev) renderSoon();
@@ -549,6 +554,7 @@ function stopEditing(key, save = true) {
     const item = items.find((i) => keyOf(i) === key);
     if (item && drafts[key] != null && drafts[key] !== editable(item)) track('edit-discard', { task: key });
     delete drafts[key];
+    delete bases[key];
     persistDrafts();
   }
   if (editingKey === key) editingKey = undefined;
@@ -556,24 +562,147 @@ function stopEditing(key, save = true) {
   render();
 }
 
-// Unsaved text survives a reload: drafts, the open task and the task being added live in local storage until saved.
-const DRAFTS = 'todo-drafts';
-function persistDrafts() {
-  try {
-    if (!Object.keys(drafts).length && !Object.keys(recoveryDrafts).length && !newTask) localStorage.removeItem(DRAFTS);
-    else localStorage.setItem(DRAFTS, JSON.stringify({ drafts, recoveryDrafts, newTask, open: openKey, editing: editingKey }));
-  } catch {}
+// Unsaved text outlives a reload and a browser crash. Each keystroke goes to IndexedDB and is flushed to disk: local
+// storage reaches the disk seconds later (15 s in a long note), so a crash lost the last lines. Every tab has its own
+// entry, so tabs never overwrite each other, and a tab takes over what closed or crashed tabs left.
+const TAB = opId();
+const tabLock = (tab) => `todo-tab-${tab}`;
+navigator.locks?.request(tabLock(TAB), () => new Promise(() => {}));  // held while this tab lives
+let draftsStored = false, draftsFailed = false, saving = 0;
+
+function draftEntry() {
+  if (!newTask && ![drafts, typed, recoveryDrafts].some((o) => Object.keys(o).length)) return null;
+  return structuredClone({ drafts, bases, typed, recoveryDrafts, newTask, open: openKey, at: Date.now() });
 }
 
-function restoreDrafts() {
-  let saved;
-  try { saved = JSON.parse(localStorage.getItem(DRAFTS) || 'null'); } catch {}
-  if (!saved) return;
-  Object.assign(drafts, saved.drafts || {});
-  Object.assign(recoveryDrafts, saved.recoveryDrafts || {});
-  newTask = saved.newTask ? { state: ' ', pre: '', result: '', at: Date.now(), ...saved.newTask } : null;
-  if (newTask) { drafts[NEW] ??= ''; openKey = editingKey = NEW; }
-  else if (saved.open && drafts[saved.open] != null) openKey = editingKey = saved.open;
+function persistDrafts() {
+  if (saving) return;  // save() calls again when its operation is on disk
+  const entry = draftEntry();
+  if (!entry && !draftsStored) return;
+  draftsStored = !!entry;
+  writeDrafts(TAB, entry).catch((error) => {
+    if (!draftsFailed) toast(`This browser can't keep unsaved text: ${error.message}`);
+    draftsFailed = true;
+  });
+}
+
+async function restoreDrafts() {
+  const reloaded = sessionStorage.getItem('todo-tab');  // this tab before a reload: its lock may not be released yet
+  sessionStorage.setItem('todo-tab', TAB);
+  const live = new Set((await navigator.locks?.query())?.held.map((lock) => lock.name));
+  const left = (await readDrafts()).filter(([tab]) => tab === reloaded || !live.has(tabLock(tab)));
+  // Drafts from before they moved out of local storage (Dec 2026).
+  try { const old = JSON.parse(localStorage.getItem('todo-drafts')); if (old) left.push(['old', old]); } catch {}
+  const taken = [];
+  for (const [tab, saved] of left.sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0))) {
+    // Two unfinished versions of one task: the newer shows now, the other on the next visit.
+    if (Object.keys(saved.drafts ?? {}).some((key) => drafts[key] != null)) continue;
+    Object.assign(drafts, saved.drafts);
+    Object.assign(bases, saved.bases);
+    Object.assign(typed, { ...saved.typed, ...typed });
+    Object.assign(recoveryDrafts, { ...saved.recoveryDrafts, ...recoveryDrafts });
+    if (saved.newTask) {
+      newTask = { state: ' ', pre: '', result: '', ...saved.newTask, at: Date.now() };
+      drafts[NEW] ??= '';
+      openKey = editingKey = NEW;
+    } else if (!openKey && unsavedKeys().includes(saved.open)) openKey = saved.open;
+    taken.push(tab);
+  }
+  const entry = draftEntry();
+  draftsStored = !!entry;
+  await writeDrafts(TAB, entry, taken);
+  localStorage.removeItem('todo-drafts');
+}
+
+const itemAt = (key) => key && items.find((i) => keyOf(i) === key || i.id === key);
+const unsavedKeys = () => [...new Set([...Object.keys(drafts), ...Object.keys(typed).map((id) => id.split('|')[0])])];
+// White space aside: the server tidies indentation and trailing spaces, which is not a change made elsewhere.
+const same = (a, b) => a.replace(/\s+/g, ' ').trim() === b.replace(/\s+/g, ' ').trim();
+// A box being typed in is moved from render to render, and its task can get an ID meanwhile: ask the row for the key.
+const keyOn = (box, key) => box.closest('.task')?.dataset.key ?? key;
+
+function moveDrafts(from, to) {
+  for (const map of [drafts, bases]) if (map[from] != null) { map[to] = map[from]; delete map[from]; }
+  for (const id of Object.keys(typed)) if (id.startsWith(from + '|')) { typed[to + id.slice(from.length)] = typed[id]; delete typed[id]; }
+}
+
+function dropDraft(key) {
+  delete drafts[key];
+  delete bases[key];
+  for (const id of Object.keys(typed)) if (id.startsWith(key + '|')) delete typed[id];
+}
+
+function takeTyped(key, name) {
+  const value = typed[`${key}|${name}`]?.value.trim();
+  delete typed[`${key}|${name}`];
+  return value;
+}
+
+// A one-line box keeps what is typed in it until it is saved. Returns a note if the saved value changed meanwhile.
+function keepTyped(input, key, saved) {
+  const kept = typed[`${key}|${input.dataset.field}`];
+  if (kept) input.value = kept.value;
+  input.was = kept?.was ?? saved;
+  input.addEventListener('input', () => {
+    const id = `${keyOn(input, key)}|${input.dataset.field}`;
+    if (input.value === input.was) delete typed[id];
+    else typed[id] = { value: input.value, was: input.was };
+    persistDrafts();
+  });
+  return kept && saved && saved !== kept.was ? element('p', `Changed elsewhere meanwhile to: ${saved}`, 'hint') : '';
+}
+
+// A task without an ID is known by its text. Once another device gives it an ID, what you are typing follows it.
+function followIds() {
+  const follow = (key) => {
+    if (!key?.startsWith('fp:') || itemAt(key)) return key;
+    const item = items.find((i) => i.id && keyOf({ ...i, id: undefined }) === key);
+    if (item) moveDrafts(key, item.id);
+    return item?.id ?? key;
+  };
+  unsavedKeys().forEach(follow);
+  [openKey, editingKey, selectedKey] = [openKey, editingKey, selectedKey].map(follow);
+  if (newTask?.parent) {
+    [newTask.parent, newTask.after] = [newTask.parent, newTask.after].map(follow);
+    if (!itemAt(newTask.parent)) newTask.parent = newTask.after = null;  // its parent is gone: add it as a task
+  }
+  // A half-typed @tag ends with the task's panel, as it always did.
+  for (const id of Object.keys(typed)) if (id.endsWith('|mention') && id !== `${openKey}|mention`) delete typed[id];
+}
+
+// The server refused an edit because the same line changed elsewhere: the text comes back as unsaved, never dropped.
+function returnText(op) {
+  if (op.type !== 'edit' || op.base_text == null) return false;
+  const text = editableText(op.text), base = editableText(op.base_text);
+  if (text === base) return false;
+  const item = items.find((i) => i.id && i.id === op.task.id) ?? items.find((i) => i.fp === op.task.fp);
+  const key = item ? keyOf(item) : op.task.id;
+  drafts[key] ??= text;  // typed on since: that text already holds this one
+  bases[key] = base;
+  const area = openBox(key);
+  if (area) area.base = base;
+  persistDrafts();
+  return true;
+}
+
+const openBox = (key) => document.querySelector(`.task[data-key="${CSS.escape(key)}"] textarea.edit`);
+
+// Unsaved text whose task is not open, or no longer in the file.
+function unsavedBanners(wrap) {
+  for (const key of unsavedKeys()) {
+    const item = itemAt(key);
+    if (key === NEW || (key === openKey && item)) continue;
+    const text = [drafts[key], typed[`${key}|result`]?.value, typed[`${key}|reason`]?.value].filter(Boolean).join('\n');
+    const b = element('div', undefined, 'banner');
+    b.append(element('strong', 'Unsaved text. '), item ? displayText(item).slice(0, 80) : 'Its task changed or left @todo.md:');
+    if (!item) b.append(element('pre', text));
+    const row = element('div', undefined, 'row');
+    if (item) button(row, 'Open', () => { commitDraft(openKey); openTask(key); }, 'primary');
+    else button(row, 'Add as a new task', () => { if (newTask) submitNew(); dropDraft(key); openNew('queue', text); }, 'primary');
+    button(row, 'Discard', () => { dropDraft(key); persistDrafts(); render(); });
+    b.append(row);
+    wrap.append(b);
+  }
 }
 
 // Adding opens an empty task at the top of Queue (or Inbox), or indented beneath `parentItem` as a subtask.
@@ -613,7 +742,7 @@ function openNew(section, text = '', from = how(), parentItem = null, afterItem 
 function cancelNew() {
   if (newTask) track('add-cancel', { ms: Date.now() - newTask.at, chars: (drafts[NEW] ?? '').length, how: how() });
   newTask = null;
-  delete drafts[NEW];
+  dropDraft(NEW);
   if (openKey === NEW) openKey = editingKey = undefined;
   persistDrafts();
   render();
@@ -631,6 +760,7 @@ function newItem(section) {
 function submitNew() {
   const draft = (drafts[NEW] ?? '').replace(/\s+$/, '').replace(/^\s*\n/, '');
   if (!draft.trim() || !newTask) return cancelNew();
+  newTask.result = takeTyped(NEW, 'result') ?? newTask.result;
   const { section, state, pre, result } = newTask;
   const parent = newTask.parent && items.find((i) => keyOf(i) === newTask.parent);
   const afterItem = newTask.after && items.find((i) => keyOf(i) === newTask.after);
@@ -653,7 +783,7 @@ function submitNew() {
   track('add', { op: op.id, task: id, section: targetSection, subtask: !!parent, state, ms: Date.now() - newTask.at, from: newTask.from, how: how(), lines: details.length + 1,
     chars: draft.length, date: meta.on ? 'on' : meta.by ? 'by' : '', priority: meta.priority ?? null, mentions: meta.mentions?.length || 0, result: !!result });
   newTask = null;
-  delete drafts[NEW];
+  dropDraft(NEW);
   openKey = editingKey = undefined;
   selectedKey = id;
   void save((state) => ({ ...state, outbox: [...state.outbox, ...ops],
@@ -713,23 +843,33 @@ function closePanel(item, why = '') {
 }
 
 // What the editor shows: the text without its priority and date (those have their own controls), then details.
-function editable(item) {
-  const { rest } = splitPrefix(item.text);
-  const src = source(item);
-  return setResult(rest, '') + src.slice(item.text.length);
+function editableText(text) {
+  const [first] = text.split('\n', 1);
+  return setResult(splitPrefix(first).rest, '') + text.slice(first.length);
 }
+const editable = (item) => editableText(source(item));
 
 function commitDraft(key) {
   if (key === NEW) return submitNew();
-  if (drafts[key] == null) return;
-  const item = items.find((i) => keyOf(i) === key || i.id === key);
-  const value = drafts[key].replace(/\s+$/, '');
+  const item = itemAt(key);
+  // With no such task in the file now, the text stays unsaved and a banner offers it.
+  if (!item || !unsavedKeys().includes(key)) return;
+  const before = editable(item), had = resultOf(item.text);
+  const base = drafts[key] == null || same(bases[key] ?? before, before) ? before : bases[key];
+  const value = drafts[key]?.trim() ? drafts[key].replace(/\s+$/, '') : base;
   delete drafts[key];
-  if (!item || !value.trim() || value === editable(item)) { persistDrafts(); return; }
-  const { skip, pri, date } = splitPrefix(item.text);
-  const [first, ...details] = value.split('\n');
-  const line = setResult(first, resultOf(item.text));
-  act('edit', item, { text: [skip + pri + date + line, ...details].join('\n'), base_text: source(item) }, 'Saved');
+  delete bases[key];
+  const area = openBox(key);
+  if (area) area.base = value;  // the box can stay open (leaving the app saves too): typing goes on from here
+  const result = takeTyped(key, 'result') ?? had;
+  const reason = item.skip ? takeTyped(key, 'reason') : undefined;
+  if ((value !== base && value !== before) || result !== had) {
+    const { skip, pri, date } = splitPrefix(item.text);
+    const line = (text, res) => { const [first, ...details] = text.split('\n'); return [skip + pri + date + setResult(first, res), ...details].join('\n'); };
+    act('edit', item, { text: line(value, result), base_text: base === before ? source(item) : line(base, had) }, 'Saved');
+  }
+  if (reason != null && reason !== (item.reason || '')) act('skip', item, { reason, tag: item.skip }, 'Reason saved');
+  persistDrafts();
 }
 
 function field(label, ...controls) {
@@ -844,10 +984,12 @@ function mentionControls(item) {
   input.dataset.field = 'mention';
   input.autocomplete = 'off';
   input.enterKeyHint = 'done';
+  keepTyped(input, keyOf(item), '');
   const add = () => {
     const name = input.value.trim().replace(/^@/, '');
     if (!/^[A-Za-z][\w-]{0,30}$/.test(name)) { if (input.value.trim()) toast('Use letters, digits, - or _'); return; }
     input.value = '';
+    takeTyped(keyOn(input, keyOf(item)), 'mention');
     change(item, 'mention', { add: name }, `Added @${name}`);
   };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
@@ -868,6 +1010,7 @@ function panel(item) {
   if (editingKey === key || drafts[key] != null) {
     const area = element('textarea', undefined, 'edit' + (tallEditor ? ' tall' : ''));
     area.value = drafts[key] ?? editable(item);
+    area.base = (drafts[key] != null && bases[key]) || editable(item);
     area.dataset.field = 'text';
     area.autocomplete = 'off';
     area.ariaLabel = 'Task. First line is the task; lines below are details. Enter adds a line; Save, Ctrl+Enter or clicking elsewhere saves; Esc cancels.';
@@ -875,7 +1018,12 @@ function panel(item) {
     area.rows = item.isNew ? (item.parent ? 2 : 3) : 1;
     area.spellcheck = true;
     area.enterKeyHint = 'enter';
-    area.addEventListener('input', () => { drafts[key] = area.value; persistDrafts(); });
+    area.addEventListener('input', () => {
+      const k = keyOn(area, key);
+      drafts[k] = area.value;
+      if (k !== NEW) bases[k] = area.base;
+      persistDrafts();
+    });
     // Leaving the box saves it. (A re-render replaces the box without a blur, so typing is never interrupted.)
     // On a touch screen the blur comes from the tap's mousedown, just before its click: saving at once would re-render
     // and swallow a tap on Delete, Save or Cancel. So it waits for the click, then saves only if that tap didn't.
@@ -883,12 +1031,14 @@ function panel(item) {
     area.addEventListener('blur', () => {
       if (rendering || key === NEW) return;
       setTimeout(() => {
-        if (area.isConnected && document.activeElement !== area && (editingKey === key || drafts[key] != null)) stopEditing(key);
+        const k = keyOn(area, key);
+        if (area.isConnected && document.activeElement !== area && (editingKey === k || drafts[k] != null)) stopEditing(k);
       }, 0);
     });
     area.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); stopEditing(key); if (key !== NEW) focusTask(key); }
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stopEditing(key, false); if (key !== NEW) focusTask(key); }
+      const k = keyOn(area, key);
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); stopEditing(k); if (k !== NEW) focusTask(k); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stopEditing(k, false); if (k !== NEW) focusTask(k); }
     });
     nodes.push(area);
     const actions = element('div', undefined, 'edit-actions');
@@ -923,6 +1073,18 @@ function panel(item) {
       document.querySelector(`.task[data-key="${NEW}"] [data-field=text]`)?.focus({ preventScroll: true });
     }));
     nodes.push(actions);
+    if (!item.isNew && drafts[key] != null && !same(bases[key] ?? '', editable(item)) && bases[key] != null) {
+      const changed = element('details', undefined, 'changed');
+      changed.append(element('summary', 'This task changed elsewhere since you started typing. Save merges both, unless the same line changed.'),
+        element('pre', editable(item)));
+      button(changed, 'Replace it with my text', () => {
+        bases[key] = editable(item);
+        const box = openBox(key);
+        if (box) box.base = bases[key];
+        stopEditing(key);
+      });
+      nodes.push(changed);
+    }
   } else {
     const view = element('div', undefined, 'text title');
     view.title = 'Click to edit';
@@ -992,7 +1154,7 @@ function panel(item) {
   tools.append(element('span', undefined, 'spacer'));
   tools.append(iconButton('history', 'History', () => toggleHistory(item)));
   tools.append(iconButton('link', 'Copy link', () => copyLink(item)));
-  tools.append(iconButton('trash', 'Delete', () => { delete drafts[key]; act('delete', item, {}, 'Deleted'); openKey = editingKey = undefined; openHow = 'delete'; }, 'danger'));
+  tools.append(iconButton('trash', 'Delete', () => { dropDraft(key); act('delete', item, {}, 'Deleted'); openKey = editingKey = undefined; openHow = 'delete'; }, 'danger'));
   nodes.push(tools);
   if (historyKey === key) nodes.push(historyList(item));
   return nodes;
@@ -1011,10 +1173,13 @@ function resultControls(item) {
   input.value = resultOf(item.text);
   input.enterKeyHint = 'done';
   let saved = resultOf(item.text);
+  const note = keepTyped(input, key, saved);
   const save = (finish) => {
     const value = input.value.trim();
-    if (value !== saved) {
-      saved = value;
+    takeTyped(keyOn(input, key), 'result');
+    if (value === saved) persistDrafts();
+    else {
+      saved = input.was = value;
       if (item.isNew) change(item, 'result', { value });
       else change(item, 'edit', { text: setResult(item.text, value) + source(item).slice(item.text.length), base_text: source(item) },
         value ? 'Result saved' : 'Result removed');
@@ -1024,7 +1189,7 @@ function resultControls(item) {
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(true); input.blur(); } });
   input.addEventListener('blur', () => { if (!rendering && input.isConnected) save(false); });
   const wrap = element('div', undefined, 'result');
-  wrap.append(input);
+  wrap.append(input, note);
   return wrap;
 }
 
@@ -1052,15 +1217,18 @@ function skipControls(item, reject = false) {
     reason.dataset.field = 'reason';
     reason.autocomplete = 'off';  // browser autofill would insert old values while you type
     let saved = item.reason || '';
+    const note = keepTyped(reason, key, saved);
     const save = () => {
       const value = reason.value.trim();
+      takeTyped(keyOn(reason, key), 'reason');
       if (reject) { act('reject', item, { reason: value }, 'Rejected'); return; }
-      if (value !== saved) { saved = value; act('skip', item, { reason: value, tag: item.skip }, 'Reason saved'); }
+      if (value === saved) persistDrafts();
+      else { saved = reason.was = value; act('skip', item, { reason: value, tag: item.skip }, 'Reason saved'); }
     };
     reason.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); reason.blur(); } });
     // A box removed by a re-render fires change/blur as it goes: never save half-typed text from it.
     if (!reject) reason.addEventListener('blur', () => { if (!rendering && reason.isConnected) save(); });
-    wrap.append(reason);
+    wrap.append(reason, note);
     if (reject) {
       const b = element('button', 'Reject');
       b.type = 'button';
@@ -2162,6 +2330,7 @@ function renderBanners() {
     b.append(element('strong', 'Read-only. '), state.readonly);
     wrap.append(b);
   }
+  unsavedBanners(wrap);
   for (const c of state.conflicts || []) {
     const b = element('details', undefined, 'banner');
     const summary = element('summary');
@@ -2272,6 +2441,7 @@ function render(now = false) {
   if ((opened?.key ?? undefined) !== (openKey === NEW ? undefined : openKey)) noteOpen();
   const t = today();
   items = project(local.state, local.outbox, t);
+  if (local.state) followIds();
   const r = route();
   const view = query ? 'search' : r.view;
   const c = counts(t);
@@ -2383,7 +2553,7 @@ document.addEventListener('keydown', (e) => {
     n: () => openNew(), N: () => (item && isOpen(item) && item.section !== 'suggested' ? openNew(item.section, '', 'key', item) : openNew()),
     a: () => openNew(), '/': () => $('search').focus(), '?': () => $('help').showModal(),
     u: () => undo(), c: () => { ghosts.clear(); render(); },
-    1: () => go('#/today'), 2: () => go('#/queue'), 3: () => go('#/inbox'), 4: () => go('#/agents'),
+    1: () => go('#/queue'), 2: () => go('#/today'), 3: () => go('#/inbox'), 4: () => go('#/agents'),
     Escape: () => { if (openKey) { const k = openKey; commitDraft(k); openKey = editingKey = undefined; openHow = 'esc'; render(); focusTask(k); } },
   };
   const itemMap = item ? {
@@ -2478,7 +2648,8 @@ $('push-test').onclick = async () => {
 
 (async () => {
   local = (await db()) ?? empty();
-  restoreDrafts();
+  // One tab at a time: after a crash the browser reopens them together, and each entry must go to one of them.
+  await (navigator.locks ? navigator.locks.request('todo-drafts', restoreDrafts) : restoreDrafts()).catch(() => {});
   // Android share target: text and URLs arrive as query parameters.
   const shared = new URLSearchParams(location.search);
   const sharedText = ['title', 'text', 'url'].map((k) => shared.get(k)).filter(Boolean);
@@ -2494,7 +2665,8 @@ $('push-test').onclick = async () => {
   if (sharedText.length) openNew('inbox', [...new Set(sharedText)].join(' '), 'share');
   // The "Add a task" app shortcut.
   else if (r.params.get('add')) { history.replaceState(null, '', location.pathname + '#/' + r.view); openNew(undefined, '', 'shortcut'); }
-  // An edit left unsaved by a reload: show it.
+  // An edit left unsaved by a reload or a crash: show it, in the list it belongs to.
+  else if (openKey && openKey !== NEW && r.view !== 't' && itemAt(openKey) && !document.querySelector(`#content .task[data-key="${CSS.escape(openKey)}"]`)) openTask(openKey);
   else if (openKey) requestAnimationFrame(() => document.querySelector(`#content .task[data-key="${CSS.escape(openKey)}"]`)?.scrollIntoView({ block: 'center' }));
   await runSync();
   if (r.view === 't') openTask(r.arg);

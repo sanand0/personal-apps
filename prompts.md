@@ -1,5 +1,15 @@
 # Prompts
 
+## Queue first, crash-safe typing, wider TODO box, 26 Dec 2026
+
+<!-- Claude Duet, on LocalMCP2 -->
+
+Modify ~/code/personal-apps on LocalMCP2. In the todo app, I would prefer the Queue to be the default, first, tab rather than the second. Today can be the second tab. Also, I would like it to persist what I typed at least in the browser even if I have not saved, so if the browser crashed I would not lose anything. The full size for the text box does not feel wide enough. Maybe reduce the font a little and take up the space on the left to give me more width and able to see more per page. Update the prompts file with my prompt. Deploy on Plutonium so I can test. Don't commit yet.
+
+---
+
+Looks good. Commit on LocalMCP2 along with the prompt.md and push.
+
 ## Larger TODO box, 24 Dec 2026
 
 <!--

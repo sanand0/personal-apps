@@ -9,6 +9,34 @@ const api = '/todo/api/';
 const signal = typeof BroadcastChannel === 'function' ? new BroadcastChannel('todo') : null;
 export const empty = () => ({ state: null, etag: '', outbox: [], failed: [], undo: [], syncedAt: 0 });
 
+// Text typed and not yet saved, one entry per browser tab (app.js, persistDrafts). A write reads nothing first, so it
+// needs no further turn of the page and lands even if the page dies right after the key press.
+let draftDb;
+const drafts = async (mode) => {
+  draftDb ??= new Promise((resolve, reject) => {
+    const open = indexedDB.open('personal-apps-todo-drafts', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('tabs');
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  const tx = (await draftDb).transaction('tabs', mode, { durability: 'strict' });
+  const done = new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onabort = () => reject(tx.error); });
+  return { tx, done, store: tx.objectStore('tabs') };
+};
+export async function writeDrafts(tab, entry, stale = []) {
+  const { tx, done, store } = await drafts('readwrite');
+  if (entry) store.put(entry, tab); else store.delete(tab);
+  for (const old of stale) store.delete(old);
+  tx.commit();
+  return done;
+}
+export async function readDrafts() {
+  const { done, store } = await drafts('readonly');
+  const tabs = store.getAllKeys(), entries = store.getAll();
+  await done;
+  return tabs.result.map((tab, i) => [tab, entries.result[i]]);
+}
+
 async function request(url, options = {}) {
   const response = await fetch(url, { ...options, cache: 'no-store', signal: AbortSignal.timeout(20000) });
   if (!response.ok && response.status !== 304) {

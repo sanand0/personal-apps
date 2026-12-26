@@ -310,6 +310,7 @@ try {
       await phone.shot('phone-note-tall');
       assert(small.height < 120 && tall.height >= 0.69 * tall.h, `box ${small.height} -> ${tall.height} of ${tall.h}`);
       assert(tall.focused, 'the toggle took the focus');
+      assert(await phone.evaluate(`document.querySelector('${area}').offsetWidth > innerWidth - 16`), 'the tall box is not edge to edge');
       assert(await phone.evaluate(`document.querySelector('.edit-actions').offsetHeight < 60`), 'the Save row wraps');
       assert(await hit(save), 'Save is covered in the tall box');
       await phone.tap(toggle);
@@ -370,6 +371,41 @@ try {
     await phone.reload();
     assert.equal(await phone.evaluate(`!!document.querySelector('.task[data-key=new], textarea.edit')`), false, 'a discarded draft came back');
     assert(!read().includes('E2E half typed'), 'a half-typed new task was added');
+  });
+
+  await step('unsaved text: a change made elsewhere is merged, never overwritten; a refused edit comes back', async () => {
+    const before = read();
+    writeFileSync(file, before.replace(/^- Queue(\r?\n)/m, (m, nl) => `${m}  - [ ] 11 Dec 2026. E2E draft task <!-- id:e2edft -->${nl}    - detail one${nl}`));
+    try {
+      const row = `document.querySelector('.task[data-key=e2edft]')`, box = `document.querySelector('.task[data-key=e2edft] textarea.edit')`;
+      const type = async (text) => {
+        await laptop.wait(row, 'task shows');
+        if (!await laptop.evaluate(`!!document.querySelector('.task[data-key=e2edft] .title')`)) await laptop.evaluate(`${row}.querySelector('.text').click()`);
+        await laptop.evaluate(`${row}.querySelector('.title').click()`);
+        await laptop.wait(`document.activeElement === ${box}`, 'editing');
+        await laptop.call('Input.insertText', { text });
+      };
+      const save = () => laptop.evaluate(`${row}.querySelector('.edit-actions .primary').click()`);
+      await laptop.reload();
+      await type(' mine');
+      writeFileSync(file, read().replace('- detail one', '- detail changed elsewhere'));
+      await laptop.wait(`${row}.querySelector('.changed')`, 'a change elsewhere is shown');
+      await laptop.reload();
+      assert(await laptop.evaluate(`${box}.value.includes('E2E draft task mine')`), 'draft lost on reload');
+      await save();
+      await fileUntil((t) => t.includes('E2E draft task mine') && t.includes('- detail changed elsewhere'), 'not merged');
+      await laptop.synced();
+      await type(' again');
+      writeFileSync(file, read().replace('E2E draft task mine', 'E2E renamed elsewhere'));
+      await laptop.wait(`${row}.querySelector('.changed')`, 'the rename is shown');
+      await save();
+      await laptop.wait(`document.getElementById('toast').textContent.includes('Your text is kept')`, 'refused edit not reported');
+      assert(read().includes('E2E renamed elsewhere') && !read().includes('mine again'), 'the file was overwritten');
+      await laptop.wait(`${box}?.value.includes('E2E draft task mine again')`, 'the text came back');
+      await laptop.evaluate(`[...${row}.querySelectorAll('.edit-actions button')].find((b) => b.textContent === 'Cancel').click()`);
+    } finally {
+      writeFileSync(file, before);
+    }
   });
 
   await step('offline: complete, add and reorder survive closing and reopening offline, then sync', async () => {
@@ -670,6 +706,7 @@ try {
     const unnamed = await laptop.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.offsetParent && !(b.ariaLabel || b.textContent.trim() || b.title)).length`);
     assert.equal(unnamed, 0);
     assert.equal(await laptop.evaluate(`document.querySelector('#tabs [aria-current=page]').dataset.view`), 'queue');
+    assert.equal(await laptop.evaluate(`[...document.querySelectorAll('#tabs a')].map((a) => a.dataset.view).join()`), 'queue,today,inbox,agents');
   });
 } finally {
   console.log(results.join('\n'));
