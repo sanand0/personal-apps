@@ -62,7 +62,10 @@ async function device(name) {
       for (let i = 0; i < 200; i++) {
         await sleep(100);
         const ok = await d.eval('!!window.acv && acv.S.entries.length > 0').catch(() => false);
-        if (ok) return true;
+        if (!ok) continue;
+        // A new browser is asked for its name; that dialog would swallow every click and touch.
+        for (let k = 0; k < 10 && !await d.eval(`(() => { const b = document.querySelector('#device-name-dialog[open] [data-later]'); b?.click(); return !!b; })()`); k++) await sleep(100);
+        return true;
       }
       throw new Error(`${name}: app did not become ready`);
     },
@@ -394,6 +397,31 @@ try {
     const order2 = await starOrder();
     check('Starred: touch press-and-hold drags a row', order2[0] === order1[2] && await A.eval("acv.S.route === 'library'"),
       `${order1.slice(0, 3).map((x) => x.slice(0, 6))} → ${order2.slice(0, 3).map((x) => x.slice(0, 6))}`);
+    // Starred sorts like All does, plus "Your order" (its default); each view keeps its own sort.
+    const sorts = await A.eval(`(async () => {
+      const el = document.querySelector('#sort'), q = document.querySelector('#q'), own = el.querySelector('[value=manual]');
+      const ids = () => [...document.querySelectorAll('#results .row')].map(r => r.dataset.id);
+      const pick = (v) => { el.value = v; el.dispatchEvent(new Event('change')); return ids(); };
+      const chip = (f) => { document.querySelector('#filters [data-f=' + f + ']').click(); return el.value; };
+      const drag = () => document.querySelector('#results').classList.contains('manual');
+      const type = (v) => { q.value = v; q.dispatchEvent(new Event('input')); };
+      const starred = ids().map(id => acv.S.byId.get(id)), at = (e) => e.updated || e.mtime, by = (f) => [...starred].sort(f).map(e => e.id).join();
+      const out = { start: el.value === 'manual' && !el.disabled && drag(), order: ids().join() };
+      out.updated = pick('updated').join() === by((a, b) => at(b) - at(a)) && !drag();
+      out.size = pick('size').join() === by((a, b) => b.size - a.size);
+      out.url = location.hash;
+      out.all = chip('all') === 'updated' && own.hidden; pick('name');
+      out.kept = chip('starred') === 'size' && !own.hidden && chip('all') === 'name' && location.hash === '#/?sort=name';
+      location.hash = '#/?sort=manual'; await new Promise(r => setTimeout(r, 200));
+      out.badUrl = el.value === 'updated';
+      location.hash = '#/?f=starred'; await new Promise(r => setTimeout(r, 200));
+      out.back = el.value === 'manual' && ids().join() === out.order;
+      type('e'); const sub = ids(); out.search = !drag() && sub.length > 0 && sub.join() === out.order.split(',').filter(id => sub.includes(id)).join();
+      pick('relevance'); out.relevance = el.value === 'relevance' && ids().length >= sub.length; pick('manual'); type('');
+      out.dragAgain = drag();
+      return out;
+    })()`);
+    check('Starred: any sort or Your order, remembered apart from All', sorts.url === '#/?sort=size&f=starred' && Object.values(sorts).every(Boolean), JSON.stringify(sorts));
     await A.eval(`(() => { for (const id of ${JSON.stringify(three)}) acv.setField(id, 'star', false); })()`);
     await A.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     await A.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 915, deviceScaleFactor: 2.6, mobile: true });

@@ -1,5 +1,20 @@
 # Prompts
 
+## Make chat starred view sortable, 27 Dec 2026
+
+<!--
+cd ~/code/personal-apps
+claude --model opus --effort medium
+-->
+
+In the "Starred" view in chat/ allow me to sort the messages by updated, relevance (if filtered), opened, ... etc. just like in the "All" view - but also in "Your order". (The todo/ app offers this feature, BTW.)
+
+---
+
+Clean up unnecessary files, config, code, etc. Deploy, commit (including prompts.md) and push.
+
+<!-- claude --resume 3633e954-e82a-4337-bc2a-41774e76f7ca -->
+
 ## Queue first, crash-safe typing, wider TODO box, 26 Dec 2026
 
 <!-- Claude Duet, on LocalMCP2 -->

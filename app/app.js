@@ -42,6 +42,7 @@ const S = {
   lastQuery: { q: '', hits: /** @type {number[] | null} */ (null) },
   shown: PAGE,
   filter: 'all',
+  sorts: { starred: 'manual', rest: 'updated' }, // Starred keeps its own sort, so switching views doesn't lose either
   route: '',
   /** @type {string[]} */ recent: [],
   /** @type {string[]} */ list: [], // library order (filter + search + sort), for stepping between chats
@@ -1254,6 +1255,7 @@ function filterFn(/** @type {string} */ f) {
   }
 }
 const SORTS = {
+  manual: byStarKey, // "Your order": Starred only
   relevance: (/** @type {any} */ a, /** @type {any} */ b) => updatedAt(b) - updatedAt(a), // without a query
   updated: (/** @type {any} */ a, /** @type {any} */ b) => updatedAt(b) - updatedAt(a),
   opened: (/** @type {any} */ a, /** @type {any} */ b) => (field(b.id, 'opened') ?? 0) - (field(a.id, 'opened') ?? 0) || updatedAt(b) - updatedAt(a),
@@ -1268,6 +1270,16 @@ const currentFilter = () => S.filter;
 function setFilter(/** @type {string} */ f) {
   S.filter = FILTERS.includes(f) ? f : 'all';
   for (const b of $$('button[data-f]')) b.setAttribute('aria-pressed', String(b.dataset.f === S.filter));
+  const own = /** @type {HTMLOptionElement} */ ($('#sort option[value="manual"]'));
+  own.hidden = own.disabled = S.filter !== 'starred'; // disabled too: Safari shows hidden options
+  setSort(S.sorts[sortView()]);
+}
+const sortView = () => (S.filter === 'starred' ? 'starred' : 'rest');
+const defaultSort = () => (S.filter === 'starred' ? 'manual' : 'updated');
+/** Set the current view's sort; anything it doesn't offer means its default. */
+function setSort(/** @type {string | null} */ sort) {
+  const ok = sort && Object.hasOwn(SORTS, sort) && (sort !== 'manual' || S.filter === 'starred');
+  /** @type {HTMLSelectElement} */ ($('#sort')).value = S.sorts[sortView()] = ok ? sort : defaultSort();
 }
 /** Apply a filter. In the library it stays in the URL; elsewhere, `show` opens the library (keys), else it filters in place. */
 function applyFilter(/** @type {string} */ f, show = false) {
@@ -1297,20 +1309,18 @@ function renderLibrary() {
   const t0 = performance.now();
   const q = /** @type {HTMLInputElement} */ ($('#q')).value.trim();
   const f = currentFilter();
-  const sort = /** @type {HTMLSelectElement} */ ($('#sort')).value;
-  // Starred without a search shows my own order (drag to change it), all of it.
-  const manual = f === 'starred' && !q;
   const sortEl = /** @type {HTMLSelectElement} */ ($('#sort'));
-  sortEl.disabled = manual;
-  sortEl.title = manual ? 'Starred chats are in your order: drag a chat to move it' : '';
+  const sort = sortEl.value;
+  // Your order without a search is draggable, so it shows all of the list.
+  const manual = sort === 'manual' && !q;
+  sortEl.title = manual ? 'Your order: drag a chat to move it' : '';
   $('#results').classList.toggle('manual', manual);
   const keep = filterFn(f);
   const order = SORTS[/** @type {keyof typeof SORTS} */ (sort)] ?? SORTS.updated;
   // Typed words are title fragments (any order), shown in the chosen sort. "Relevance" ranks fuzzily, and
   // fuzzy ranking is also the fallback when no title contains every fragment (typos, scattered initials).
   let list, fuzzy = false;
-  if (manual) list = S.entries.filter((e) => isStarred(e.id)).sort(byStarKey);
-  else if (!q) list = [...S.entries].sort(order);
+  if (!q) list = [...S.entries].sort(order);
   else if (sort === 'relevance') { list = searchIndices(q).map((i) => S.entries[i]); fuzzy = true; }
   else {
     const hits = exact(q, S.prepared);
@@ -1585,9 +1595,8 @@ function route() {
     if (S.cur) savePos(S.cur);
     document.body.classList.add('lib-open');
     /** @type {HTMLInputElement} */ ($('#q')).value = params.get('q') ?? '';
-    const sort = params.get('sort');
-    /** @type {HTMLSelectElement} */ ($('#sort')).value = sort && Object.hasOwn(SORTS, sort) ? sort : 'updated';
     setFilter(params.get('f') ?? 'all');
+    setSort(params.get('sort'));
     S.shown = PAGE;
     renderLibrary();
   }
@@ -1597,7 +1606,7 @@ function libraryUrl() {
   const q = /** @type {HTMLInputElement} */ ($('#q')).value.trim();
   if (q) p.set('q', q);
   const sort = /** @type {HTMLSelectElement} */ ($('#sort')).value;
-  if (sort !== 'updated') p.set('sort', sort);
+  if (sort !== defaultSort()) p.set('sort', sort);
   const f = currentFilter();
   if (f !== 'all') p.set('f', f);
   return `#/${p.size ? '?' + p : ''}`;
@@ -1698,7 +1707,7 @@ function bind() {
       if (S.cur && S.route === 'library') history.back();
     }
   });
-  $('#sort').addEventListener('change', () => { S.shown = PAGE; renderLibrary(); history.replaceState(null, '', libraryUrl()); });
+  $('#sort').addEventListener('change', (e) => { setSort(/** @type {HTMLSelectElement} */ (e.target).value); S.shown = PAGE; renderLibrary(); history.replaceState(null, '', S.route === 'library' ? libraryUrl() : location.hash); });
   // A mouse wheel scrolls the chip row sideways (it has no visible scrollbar).
   $('#filters').addEventListener('wheel', (e) => {
     const chips = /** @type {HTMLElement} */ (e.currentTarget);

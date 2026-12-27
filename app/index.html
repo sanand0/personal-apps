@@ -33,7 +33,8 @@
       <svg class="i"><use href="icons.svg#search"/></svg>
       <input id="q" type="search" placeholder="Search titles" autocomplete="off" autocapitalize="off" spellcheck="false"
         enterkeyhint="go" aria-label="Search titles: words or fragments, any order; quote a phrase to keep it together" aria-controls="results">
-      <select id="sort" aria-label="Sort by">
+      <select id="sort" aria-label="Sort by" autocomplete="off">
+        <option value="manual" hidden disabled>Your order</option>
         <option value="updated">Updated</option>
         <option value="relevance">Relevance</option>
         <option value="opened">Opened</option>
