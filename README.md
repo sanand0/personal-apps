@@ -179,7 +179,7 @@ ssh plutonium 'powershell -NoProfile -ExecutionPolicy Bypass -File C:/code/perso
 just smoke
 ```
 
-This restores the prior task, configuration and live release from that backup. The first install keeps the previous deployment in `C:\code\ai-chat-viewer.live`. Rollback preserves writes to the existing SQLite DB and Swipe journal. If the database itself needs recovery, stop `AIChatViewer`, move the current `state.sqlite`, `state.sqlite-wal` and `state.sqlite-shm` to a recovery folder together, copy the backup’s integrity-checked `state.sqlite` into the original DB location, then restart the task. Restoring that snapshot discards Chats writes after its backup time.
+This restores the prior task, configuration and live release from that backup. Rollback preserves writes to the existing SQLite DB and Swipe journal. If the database itself needs recovery, stop `AIChatViewer`, move the current `state.sqlite`, `state.sqlite-wal` and `state.sqlite-shm` to a recovery folder together, copy the backup’s integrity-checked `state.sqlite` into the original DB location, then restart the task. Restoring that snapshot discards Chats writes after its backup time.
 
 Rollback leaves Tailscale Serve alone. The complete previous local Serve snapshot is in `serve-status.json`; the separate `serve-services.json` export covers named Tailscale services. Swipe releases from before archive and undecide require the current server code to replay a journal containing those operations. Use the original Chats-only snapshot if you need to roll back Chats independently of Swipe data.
 

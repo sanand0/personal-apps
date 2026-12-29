@@ -31,6 +31,10 @@ Let me review again.
 Retire Tailrun. Since I can SSH into Plutonium, this is no longer required - it can be completely deleted.
 Clean up unnecessary files, config, code, etc. Commit (including prompts.md) and push.
 
+---
+
+Delete Tailrun's old downloads on Plutonium. Archive the GitHub repo. Delete C:\code\ai-chat-viewer.live
+
 <!-- claude --resume fc4254e0-30d8-476a-b86d-0b4a0068a93c -->
 
 ## Make chat starred view sortable, 27 Dec 2026
