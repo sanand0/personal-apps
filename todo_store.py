@@ -73,7 +73,7 @@ class TodoStore:
         home = Path.home()
         self.path = Path(t.get('file', home / 'Dropbox/notes/@todo.md')).expanduser()
         # Plutonium's server is the only writer, so its journal, snapshots and results stay on its own disk, out of
-        # Dropbox (deploy/move_todo_data.py moved them). Dev servers and tests keep theirs private.
+        # Dropbox. Dev servers and tests keep theirs private.
         shared = cfg.get('host') == 'plutonium' and not cfg.get('dev')
         default_data = home / '.local/share/ai-chat-viewer/todo' if shared else Path(cfg.get('cache', home / '.cache/ai-chat-viewer')) / 'todo-data'
         self.root = Path(t.get('data', default_data)).expanduser()

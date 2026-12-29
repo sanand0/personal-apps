@@ -1,6 +1,6 @@
 # Personal Apps
 
-Private tools on Plutonium. Chats reads and plays AI conversations. Swipe records decisions from a deck you can use offline. TODO manages `~/Dropbox/notes/@todo.md` from the phone and lets agents work its queue.
+Private tools on Plutonium. Chats reads and plays AI conversations. Swipe records decisions from a deck you can use offline. Phone shows what is on the Android phone and whether its data is current. TODO manages `~/Dropbox/notes/@todo.md` from the phone and lets agents work its queue.
 
 | URL | Service |
 | --- | --- |
@@ -9,14 +9,14 @@ Private tools on Plutonium. Chats reads and plays AI conversations. Swipe record
 | [Chats](https://plutonium.tail87dc61.ts.net:8443/chats/) | Search, read and listen to AI conversations |
 | [TODO](https://plutonium.tail87dc61.ts.net:8443/todo/) | Tasks, reminders, habits, checklists and agent work on @todo.md |
 | [Swipe](https://plutonium.tail87dc61.ts.net:8443/swipe/) | Decide, comment and review |
-| [Tailrun](https://plutonium.tail87dc61.ts.net:10000/tailrun/) | Existing command runner on its own origin |
+| [Phone](https://plutonium.tail87dc61.ts.net:8443/phone/) | Phone notifications, calls, SMS, files, app use and sync status |
 | [AI](https://plutonium.tail87dc61.ts.net/ai) | Local models: redirects to llama-server on port 9931 |
 
-The existing loopback Python server on Plutonium port 8768 handles the launcher and apps. It selects the route by the exact Host forwarded by Tailscale. Port 443 serves the launcher and redirects, and direct mounts such as `/~/` take precedence. Both app UIs and data APIs live on 8443. Tailrun still listens on loopback 8767, with HTTPS port 10000. Tailscale Serve stays tailnet-only.
+The existing loopback Python server on Plutonium port 8768 handles the launcher and apps. It selects the route by the exact Host forwarded by Tailscale. Port 443 serves the launcher and redirects, and direct mounts such as `/~/` take precedence. Both app UIs and data APIs live on 8443. Tailscale Serve stays tailnet-only.
 
 ## Edit the launcher
 
-Edit the JSON inside the `shortcuts` element in [home/index.html](home/index.html), then `just deploy`. Reorder groups and shortcuts by moving their JSON entries. Each shortcut needs `name` and `url`. Optional `icon` values are `chats`, `todo`, `swipe`, `terminal`, `folder` and `ai`. A group with icons or descriptions uses cards. URLs can be relative paths or full HTTP(S) URLs.
+Edit the JSON inside the `shortcuts` element in [home/index.html](home/index.html), then `just deploy`. Reorder groups and shortcuts by moving their JSON entries. Each shortcut needs `name` and `url`. Optional `icon` values are `chats`, `todo`, `swipe`, `folder`, `ai` and `phone`. A group with icons or descriptions uses cards. URLs can be relative paths or full HTTP(S) URLs.
 
 The launcher's origin also serves the file viewer (`home/view.*`): `/view?f=/~/path#L10-L20` shows a text file from the `/~/` mount with line numbers, light syntax colour and highlighted lines (click a number to link it, Shift+click for a range). It sits on the mount's own origin, so it fetches files without CORS, and refuses anything outside `/~/`.
 
@@ -30,7 +30,7 @@ Everything works offline: actions go to IndexedDB first and sync in order, and e
 
 Agents use `todo/todo.py` (JSON CLI). `todo/dispatch.py` runs accepted `@Claude`/`@Codex` tasks with enforced tool limits and leaves results for review. `todo/gtasks.py` imports Google Tasks read-only. Grammar, states, identity, the API, permissions and recovery are in [todo/AGENTS.md](todo/AGENTS.md).
 
-Data: `~/.local/share/ai-chat-viewer/todo/` on Plutonium holds the journal (`journal-YYYY-MM.jsonl`), file snapshots and agent results. It stays out of Dropbox: Plutonium is its only writer and nothing else reads it, so syncing would only churn. `@todo.md` itself stays in Dropbox. The deploy moved the old `~/Dropbox/Apps/todo/` there once and rewrote result links (`deploy/move_todo_data.py`); a rollback to an older release moves it back. The Google Tasks import ledger lives at the same path on Graphene, where `gtasks.py` runs. Push keys and subscriptions stay in the server's private cache. The same Plutonium folder holds `usage-YYYY-MM.jsonl`: UI events (what was done, by touch, key, swipe or drag, what was undone or abandoned, repeated taps, errors), with task IDs but no task text. [todo/usage-review.md](todo/usage-review.md) describes them and holds the weekly prompt that reviews them.
+Data: `~/.local/share/ai-chat-viewer/todo/` on Plutonium holds the journal (`journal-YYYY-MM.jsonl`), file snapshots and agent results. It stays out of Dropbox: Plutonium is its only writer and nothing else reads it, so syncing would only churn. `@todo.md` itself stays in Dropbox. The Google Tasks import ledger lives at the same path on Graphene, where `gtasks.py` runs. Push keys and subscriptions stay in the server's private cache. The same Plutonium folder holds `usage-YYYY-MM.jsonl`: UI events (what was done, by touch, key, swipe or drag, what was undone or abandoned, repeated taps, errors), with task IDs but no task text. [todo/usage-review.md](todo/usage-review.md) describes them and holds the weekly prompt that reviews them.
 
 ## Swipe
 
@@ -79,6 +79,30 @@ There is no scheduler, notification, schema field or UI. The two prompts that al
 Limits keep the list from accumulating: at most 10 open, Until at most 60 days out, a trigger checkable from files, calendar or logs, and nothing an agent could check itself or a TODO already covers. Closed lines stay for 60 days so the same review isn't proposed twice. Keep a review out of `@todo.md`, because there `On DATE` sends a push and the line adds to the TODO list.
 
 With a bad deck or a Dropbox conflicted copy, Swipe serves its last validated deck and shows a warning. Resolve a conflict by merging both versions in a text editor. The server stops accepting decisions if it finds a decision journal conflict or a complete corrupt record. It quarantines an incomplete final record in the newest journal to a `*.partial` file. A complete final JSON object can be saved without a trailing newline. Preserve evidence before repairing a corrupt journal. Browsers may evict offline copies.
+
+## Phone
+
+Answers questions about the phone from any device. It only reads: nothing changes the phone or the archive.
+
+| When… | Question | Where |
+| --- | --- | --- |
+| The phone is in another room | Did a person write or call? | Now: a face for each person waiting, above one timeline of messages, calls, SMS, files and app notices. Arrange it by time, type or sender |
+| Working on a laptop | Can I have that photo or recording here? | Files: folders, list or pictures, filtered by kind and sorted by date, name or size. Opens straight from the phone |
+| Heading out | Will the battery last? Is the ringer on? | Now |
+| The phone is missing | Where was it last? | Now: last location fix and its age |
+| Checking a payment, parcel or number | What did that SMS say? Who was that? | Search on Now covers SMS, calls, files (with their WhatsApp chat and caption) and notifications |
+| An agent gives a stale answer | Is the phone data current, and what fixes it? | Sync: how old each source's data is, with the command or setting that updates it |
+| The day went somewhere | Which apps took the time, and which kept interrupting? | Time: compared with the same hours of the 7 days before |
+
+Two sources feed it. **Live** is one SSH session to Termux on the phone (about 10 s), made when the page opens, is returned to after 2 minutes, or on R. It never polls, to spare the battery. The last answer stays in `~/.cache/ai-chat-viewer/phone-live.json` on Plutonium, notification text included, and shows with its age when the phone can't be reached. **Archive** is phonesync's `~/Documents/data/phone-*/`, copied hourly from Graphene. Where both cover a period, live wins.
+
+- **Keep the load on the phone small.** Android kills Termux's processes, including its SSH server, once it has more than 32. It idles at 17, so `phone_store.py` runs one command at a time in one SSH session. An early version ran 12 at once and took the SSH server down; `~/.termux/boot/start-sshd` in Termux restarts it.
+- Android hides one-time codes from other apps' view of notifications. The SMS itself replaces the hidden notification; without Termux:API's Contacts permission, which `termux-sms-list` needs, it shows as "Hidden by Android".
+- Thumbnails are made on the phone by ffmpeg (about 0.2 s each, up to 8 per SSH session, only when scrolled near) and kept in `~/.cache/ai-chat-viewer/phone-thumbs/` on Plutonium. Nothing clears that folder; it is safe to delete.
+- `phone/icons.svg` holds Lucide icons and Simple Icons app logos. An app without a logo shows its first letter; add one in `LOGOS` in `phone/model.js`.
+- WhatsApp files come from the 3-hourly inventory, since walking that folder takes 6 s. WhatsApp chats aren't in here.
+- Files open only if they are on the current list. Images, video and audio show in the page; everything else downloads.
+- Settings: `phone` in the server's config, with `host` (SSH name, default `termux-phone`; `""` turns live access off) and `ssh` (client command). There is no service worker, since the page is only useful online.
 
 ## Chats
 
@@ -157,12 +181,13 @@ just smoke
 
 This restores the prior task, configuration and live release from that backup. The first install keeps the previous deployment in `C:\code\ai-chat-viewer.live`. Rollback preserves writes to the existing SQLite DB and Swipe journal. If the database itself needs recovery, stop `AIChatViewer`, move the current `state.sqlite`, `state.sqlite-wal` and `state.sqlite-shm` to a recovery folder together, copy the backup’s integrity-checked `state.sqlite` into the original DB location, then restart the task. Restoring that snapshot discards Chats writes after its backup time.
 
-A rollback to before the launcher removes the launcher’s port-443 root mount. It preserves the direct file mount, unrelated Serve mounts, and Tailrun on port 10000. The complete previous local Serve snapshot is in `serve-status.json`; the separate `serve-services.json` export covers named Tailscale services. Tailrun stays isolated during rollback. Swipe releases from before archive and undecide require the current server code to replay a journal containing those operations. Use the original Chats-only snapshot if you need to roll back Chats independently of Swipe data.
+Rollback leaves Tailscale Serve alone. The complete previous local Serve snapshot is in `serve-status.json`; the separate `serve-services.json` export covers named Tailscale services. Swipe releases from before archive and undecide require the current server code to replay a journal containing those operations. Use the original Chats-only snapshot if you need to roll back Chats independently of Swipe data.
 
 ## Security
 
 - Tailnet-only (no Funnel). Plutonium's service listens on loopback, requires `Tailscale-User-Login` ∈ `config.users`, and checks `Host` (DNS-rebinding guard).
 - Writes to `/chats/api/state` and `/swipe/api/events` require same-origin requests, JSON, valid fields and IDs, and bounded bodies. App APIs reject cross-origin browser reads and writes.
+- `/phone/api/` is read-only, and opens only files on the phone's current list.
 - Static files are allowlisted by directory and route. Chats are served as `text/plain` with `CSP: sandbox` and `nosniff`.
 - The app's CSP is `script-src 'self'`, with no external resources. Markdown is rendered escape-by-default: raw HTML is escaped, apart from a few attribute-less formatting tags and `<details>`. Links are http(s)/mailto only, and remote images are shown as links, never loaded.
 - The Graphene mirror (`:8443`) has no identity check of its own. Anything on the tailnet can read it, which today means only my devices (`root.node@`). If the tailnet is shared, restrict `graphene:8443` with a grant in the Tailscale ACL.

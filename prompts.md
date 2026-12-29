@@ -1,5 +1,38 @@
 # Prompts
 
+## Phone data and retire Tailrun, 29 Dec 2026
+
+<!--
+cd ~/code/personal-apps
+claude --model opus --effort high
+-->
+
+I'd like to add a page that lets me view my phone data, such as latest notifications, status of sync/transfer, etc. apart from browsing actual data.
+Look at what data I have that can be served from Plutonium.
+Think about what would be most useful for me and the various scenarios in which I would use it.
+I mean, make a list like "When cycling, Anand might want to check his past routes" kind of thing. (That was an example, not real.)
+Think about the best, most intuitive ways to answer the questions I'd have.
+Implement it, test it, deploy it, and let me review it. Tell me what to review.
+
+---
+
+Make it more visually intuitive and attractive. That's the primary feedback. That apart:
+
+- Now: An integrated time-line / sortable view with icons to indicate the type of message would be more useful. The grouping is helpful - but that's just one view.
+- Search: good
+- Files: Directory tree is more intuitive and useful. Overall filter and sort (date, name, etc.) is useful.
+- Time: Less than usual feels reasonable.
+- Sync: I changed the settings as recommended. Try now.
+
+Let me review again.
+
+---
+
+Retire Tailrun. Since I can SSH into Plutonium, this is no longer required - it can be completely deleted.
+Clean up unnecessary files, config, code, etc. Commit (including prompts.md) and push.
+
+<!-- claude --resume fc4254e0-30d8-476a-b86d-0b4a0068a93c -->
+
 ## Make chat starred view sortable, 27 Dec 2026
 
 <!--

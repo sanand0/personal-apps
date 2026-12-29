@@ -12,7 +12,7 @@ sync-rich:
 
 # Unit tests (Python + JS) and Python/JS parser parity on the real corpus
 test:
-    printf '%s\0' app/*.js home/*.js shared/*.js swipe/*.js todo/*.js | xargs -0 -n1 -P8 node --check
+    printf '%s\0' app/*.js home/*.js shared/*.js phone/*.js swipe/*.js todo/*.js | xargs -0 -n1 -P8 node --check
     uv run --python 3.13 -m unittest discover -s tests -v
     node --test tests/*.test.js
     node tests/parity.mjs ~/.local/share/ai-chat-viewer/www/index.json ~/Documents

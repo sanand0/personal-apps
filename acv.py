@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Personal Apps backend (launcher, Chats, Swipe). Standard library only; runs on Linux and Windows.
+"""Personal Apps backend (launcher, Chats, Swipe, TODO, Phone). Standard library only; runs on Linux and Windows.
 
 Subcommands:
   index   Build index.json + an ID-named hardlink mirror of conversation Markdown (Graphene, via a timer).
@@ -35,6 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from swipe_store import IMAGE_TYPES, JournalError, SwipeStore
+import phone_store
 import todo_api
 
 BASE = Path(__file__).resolve().parent
@@ -71,12 +72,12 @@ def load_config(path: str | None = None) -> dict:
     cfg.setdefault('users', [])
     cfg.setdefault('origin', '')
     cfg.setdefault('home_origin', '')
-    cfg.setdefault('tailrun_origin', '')
     # llama-server (local models) on its own port, so model output can't read the launcher's /~/ files
     cfg.setdefault('ai_origin', cfg['home_origin'] and cfg['home_origin'].rstrip('/') + ':9931')
     cfg.setdefault('swipe', '~/Dropbox/Apps/swipe')
     cfg.setdefault('upstreams', [])
     cfg.setdefault('todo', {})
+    cfg.setdefault('phone', {})  # host: SSH name of the phone ('' turns live access off); ssh: client command
     cfg.setdefault('dev', False)
     cfg.setdefault('chats_data', '~/Dropbox/Apps/chats' if cfg['host'] == 'plutonium' and not cfg['dev'] else None)
     for key in ('docs', 'www', 'cache', 'db', 'swipe'):
@@ -704,6 +705,7 @@ class Service:
         self.index_etag = ''
         self.swipe = SwipeStore(cfg['swipe'], cfg['cache'] / 'swipe-deck.json')
         self.todo = todo_api.TodoService(cfg, self.swipe) if cfg['todo'].get('enabled', True) else None
+        self.phone = phone_store.PhoneStore(cfg)
         self.load_app()
 
     def load_app(self):
@@ -720,6 +722,7 @@ class Service:
         self.shared_files = shared = read(SHARED)
         self.app_files = stamped(read(APP))
         self.swipe_files = stamped(read(BASE / 'swipe'))
+        self.phone_files = read(BASE / 'phone')  # no service worker: it is only useful online
         web = ('.html', '.js', '.css', '.svg', '.png', '.webmanifest')
         self.todo_files = stamped({k: v for k, v in read(BASE / 'todo').items() if k.endswith(web) and '/' not in k})
 
@@ -825,7 +828,7 @@ def make_handler(svc: Service):
     home_host = urlsplit(cfg['home_origin']).netloc
     allowed_hosts = {urlsplit(url).netloc for url in (origin, cfg['home_origin']) if url}
     local_hosts = {f'{host}:{cfg["port"]}' for host in ('127.0.0.1', 'localhost', '[::1]')}
-    app_paths = {'chats': origin, 'swipe': origin, 'todo': origin, 'tailrun': cfg['tailrun_origin']}
+    app_paths = {'chats': origin, 'swipe': origin, 'todo': origin, 'phone': origin}
     # Launcher files on the port-443 origin: its own, plus the shared palette and fonts (nothing else from shared/).
     home_files = {'/': BASE / 'home' / 'index.html', '/home.css': BASE / 'home' / 'style.css',
                   '/home.js': BASE / 'home' / 'app.js', '/icons.svg': BASE / 'home' / 'icons.svg',
@@ -1014,13 +1017,15 @@ def make_handler(svc: Service):
                 return self.home(url)
             if path.startswith('/todo/api/agent/') and svc.todo:
                 return todo_api.route(self, svc.todo, 'GET', path, query) or self.deny(404, 'not found')
-            if path.startswith(('/chats/api/', '/swipe/api/', '/todo/api/')):
+            if path.startswith(('/chats/api/', '/swipe/api/', '/todo/api/', '/phone/api/')):
                 fetch_site = self.headers.get('Sec-Fetch-Site', 'none')
                 if (fetch_site not in ('same-origin', 'none') or
                         (self.headers.get('Origin') and not self.same_origin())):
                     return self.deny(403, 'cross-origin')
             if path.startswith('/swipe/api/'):
                 return self.swipe_api(path, query)
+            if path.startswith('/phone/api/'):
+                return phone_store.route(self, svc.phone, path, query)
             if path.startswith('/todo/api/'):
                 if not svc.todo:
                     return self.deny(404, 'not found')
@@ -1049,7 +1054,7 @@ def make_handler(svc: Service):
         def home(self, url):
             path = url.path
             group = path.split('/')[1] if path.startswith('/') else ''
-            if group in ('chats', 'swipe', 'todo') and (path == f'/{group}/api' or path.startswith(f'/{group}/api/')):
+            if group in ('chats', 'swipe', 'todo', 'phone') and (path == f'/{group}/api' or path.startswith(f'/{group}/api/')):
                 return self.deny(404, 'not found')
             if path in ('/ai', '/ai/') and cfg['ai_origin']:
                 return self.redirect(cfg['ai_origin'] + '/', url)
@@ -1071,12 +1076,12 @@ def make_handler(svc: Service):
             if path in ('/', ''):
                 # The launcher, when configured; dev servers have none, so they open Chats.
                 return self.redirect(cfg['home_origin'].rstrip('/') + '/' if cfg['home_origin'] else '/chats/', url)
-            if path in ('/chats', '/swipe', '/todo'):
+            if path in ('/chats', '/swipe', '/todo', '/phone'):
                 return self.redirect(path + '/', url)
             if cfg['dev']:
                 svc.load_app()
             _, group, rel = path.split('/', 2) if path.count('/') >= 2 else ('', '', '')
-            files = {'chats': svc.app_files, 'swipe': svc.swipe_files, 'todo': svc.todo_files,
+            files = {'chats': svc.app_files, 'swipe': svc.swipe_files, 'todo': svc.todo_files, 'phone': svc.phone_files,
                      'shared': svc.shared_files}.get(group, {})
             rel = rel or 'index.html'
             body = files.get(rel)
@@ -1194,6 +1199,8 @@ def make_handler(svc: Service):
 
 class QuietServer(ThreadingHTTPServer):
     """Clients (phones) drop connections all the time; don't log those as errors."""
+    # Tailscale passes on a page of thumbnails all at once. Past this many waiting (5 by default), Windows refuses them: a 502.
+    request_queue_size = 256
     daemon_threads = True
 
     def handle_error(self, request, client_address):

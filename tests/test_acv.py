@@ -262,8 +262,7 @@ class Http(unittest.TestCase):
         cfg = acv.load_config(str(tmp / 'none.json'))
         cfg.update(docs=local_docs, cache=tmp / 'cache', db=tmp / 'state.sqlite', host='plutonium', users=[cls.USER],
                    origin=cls.ORIGIN, upstreams=[{'name': 'graphene', 'url': f'http://127.0.0.1:{cls.upstream.server_port}'}])
-        cfg.update(home_origin='https://plutonium.example', tailrun_origin='https://plutonium.example:10000',
-                   ai_origin='https://plutonium.example:9931',
+        cfg.update(home_origin='https://plutonium.example', ai_origin='https://plutonium.example:9931',
                    swipe=tmp / 'swipe', chats_data=tmp / 'chats', todo={'enabled': False})
         cls.svc = acv.Service(cfg)
         cls.svc.refresh_local()
@@ -335,15 +334,14 @@ class Http(unittest.TestCase):
             ('/swipe?view=history', self.ORIGIN + '/swipe/?view=history'),
             ('/ai', 'https://plutonium.example:9931/'),
             ('/ai/', 'https://plutonium.example:9931/'),
-            ('/tailrun/editor/?x=1', 'https://plutonium.example:10000/tailrun/editor/?x=1'),
         ]:
             status, headers, _ = self.req('GET', path, headers=home)
             self.assertEqual(status, 302)
             self.assertEqual(headers['Location'], target)
-        for path in ('/~/Documents/', '/chats/api/state', '/swipe/api/events', '/chats/api/state'):
+        for path in ('/~/Documents/', '/chats/api/state', '/swipe/api/events', '/tailrun/'):
             self.assertEqual(self.req('GET', path, headers=home)[0], 404)
             self.assertEqual(self.req('POST', path, headers=home)[0], 404)
-        for origin in ('https://plutonium.example', 'https://plutonium.example:10000'):
+        for origin in ('https://plutonium.example', 'https://plutonium.example:9931'):
             for path in ('/chats/api/state', '/swipe/api/events'):
                 h = {'Origin': origin, 'Sec-Fetch-Site': 'same-site'}
                 self.assertEqual(self.req('GET', path, headers=h)[0], 403)

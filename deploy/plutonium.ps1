@@ -13,7 +13,6 @@ $hostName = 'plutonium.tail87dc61.ts.net'
 $appHost = "${hostName}:8443"
 $login = 'root.node@gmail.com'
 $port = 8768
-$appProxy = "http://127.0.0.1:$port"
 
 function Release-Fingerprint {
   return (Get-ChildItem $staged -Recurse -File -Force | Where-Object { $_.Name -ne '.stage-ok' -and $_.Extension -ne '.pyc' } |
@@ -23,11 +22,6 @@ function Release-Fingerprint {
 function Run-Tailscale {
   & tailscale @args
   if ($LASTEXITCODE -ne 0) { throw "tailscale $args returned $LASTEXITCODE" }
-}
-
-function Serve-Status {
-  $output = Run-Tailscale serve status --json
-  return ($output -join "`n") | ConvertFrom-Json
 }
 
 function Load-Config {
@@ -92,20 +86,11 @@ function Restore-App($dir) {
   if ((Split-Path -Parent $dir) -ne $expectedRoot -or -not (Test-Path "$dir\AIChatViewer.xml")) {
     throw 'Specify a deployment backup directory directly under personal-apps.backups'
   }
-  # The live release knows how to move TODO's data back to Dropbox for a release from before it left.
-  $mover = Join-Path $env:TEMP 'personal-apps-move_todo_data.py'
-  if (Test-Path "$live\deploy\move_todo_data.py") { Copy-Item "$live\deploy\move_todo_data.py" $mover -Force }
   Stop-App
   if ((Test-Path "$dir\previous-live") -and (Test-Path $live)) {
     Move-Release $live (Join-Path $dir ("failed-live-" + [guid]::NewGuid().ToString('N')))
   }
   if (Test-Path "$dir\previous-live") { Move-Release "$dir\previous-live" $live }
-  # A release from before TODO's data left Dropbox looks for it there: move it back before that release starts.
-  if ((Test-Path $mover) -and
-      -not (Select-String -LiteralPath "$live\todo_store.py" -Pattern '.local/share/ai-chat-viewer/todo' -SimpleMatch -Quiet)) {
-    & $uv run --script $mover back
-    if ($LASTEXITCODE -ne 0) { throw 'Could not move TODO data back to Dropbox' }
-  }
   Copy-Item "$dir\config.json" $config -Force
   $xml = Get-Content "$dir\AIChatViewer.xml" -Raw
   Register-ScheduledTask -TaskName $task -Xml $xml -Force | Out-Null
@@ -127,8 +112,8 @@ if ($Mode -eq 'Stage') {
     chats_data="$tmp\chats";
     # TODO stages against a copy of @todo.md and a private journal: never the real file or the shared data folder.
     todo=@{file="$tmp\notes\@todo.md"; data="$tmp\todo-data"; private="$tmp\todo-private"; writes=$true};
-    users=@($login); port=$stagePort; origin="https://$appHost"; home_origin="https://$hostName";
-    tailrun_origin="https://${hostName}:10000"
+    phone=@{host=''};  # staging never contacts the phone
+    users=@($login); port=$stagePort; origin="https://$appHost"; home_origin="https://$hostName"
   }
   $python = & $uv python find --no-project 3.13
   if ($LASTEXITCODE) { throw 'Windows Python 3.13 unavailable' }
@@ -144,11 +129,15 @@ if ($Mode -eq 'Stage') {
     Probe $stagePort $hostName '/chats/listen.html?id=test' 302
     Probe $stagePort $hostName '/swipe/api/events' 404
     Probe $stagePort $hostName '/~/' 404
-    Probe $stagePort "${hostName}:10000" '/chats/api/state' 403
+    Probe $stagePort "${hostName}:9931" '/chats/api/state' 403
     Probe $stagePort $appHost '/todo/' 200
     Probe $stagePort $appHost '/todo/sw.js' 200
     Probe $stagePort $appHost '/todo/api/state' 200
     Probe $stagePort $hostName '/todo/api/state' 404
+    Probe $stagePort $appHost '/phone/' 200
+    Probe $stagePort $appHost '/phone/api/live' 200
+    Probe $stagePort $appHost '/phone/api/files' 200
+    Probe $stagePort $hostName '/phone/api/live' 404
     # A real Windows write on the copy: add to Inbox, then check the file and the journal.
     $before = [IO.File]::ReadAllBytes("$tmp\notes\@todo.md").Length
     $op = @{ops=@(@{id='stage-add'; type='add'; time=(Get-Date).ToString('o'); new=@{text='Staging write check'; section='inbox'}})}
@@ -194,7 +183,6 @@ if ($Mode -eq 'Install') {
   New-Item -ItemType Directory $backupDir -Force | Out-Null
   Copy-Item $config "$backupDir\config.json"
   Export-ScheduledTask -TaskName $task | Set-Content "$backupDir\AIChatViewer.xml" -Encoding Unicode
-  Export-ScheduledTask -TaskName Tailrun | Set-Content "$backupDir\Tailrun.xml" -Encoding Unicode
   Run-Tailscale serve status --json | Set-Content "$backupDir\serve-status.json" -Encoding UTF8
   # get-config ignores its file argument and prints the config, so capture stdout.
   Run-Tailscale serve get-config --all | Set-Content "$backupDir\serve-services.json" -Encoding UTF8
@@ -203,7 +191,7 @@ if ($Mode -eq 'Install') {
   if (Test-Path $todoFile) { Copy-Item $todoFile "$backupDir\@todo.md" }
   if ($LASTEXITCODE -ne 0) { throw 'SQLite backup failed' }
   foreach ($key in @{
-    home_origin="https://$hostName"; tailrun_origin="https://${hostName}:10000"; swipe='~/Dropbox/Apps/swipe';
+    home_origin="https://$hostName"; swipe='~/Dropbox/Apps/swipe';
     todo=@{writes=$true}
   }.GetEnumerator()) {
     if (-not $settings.PSObject.Properties[$key.Key]) {
@@ -216,15 +204,13 @@ if ($Mode -eq 'Install') {
     if (Test-Path $live) { Move-Release $live "$backupDir\previous-live" }
     Move-Release $staged $live
     Write-Config $config $settings
-    # TODO's journal, snapshots and results live on Plutonium, not in Dropbox. Moved once, while the server is down.
-    & $uv run --script "$live\deploy\move_todo_data.py" forward
-    if ($LASTEXITCODE -ne 0) { throw 'Could not move TODO data out of Dropbox' }
     $action = New-ScheduledTaskAction -Execute "$live\deploy\serve.cmd" -WorkingDirectory $live
     Set-ScheduledTask -TaskName $task -Action $action | Out-Null
     Start-ScheduledTask -TaskName $task
     Wait-App $port
     Probe $port $appHost '/swipe/api/deck' 200
     Probe $port $appHost '/todo/api/state' 200
+    Probe $port $appHost '/phone/api/sync' 200
     Probe $port $hostName '/' 200
     Write-Host 'Application installed.'
     # Keep the newest five rollback points; older releases predate journal changes they cannot replay anyway.
@@ -242,10 +228,4 @@ if ($Mode -eq 'Install') {
 
 if (-not $Backup) { throw 'Supply -Backup C:\code\personal-apps.backups\<timestamp>' }
 Restore-App $Backup
-# If that backup is from before the launcher, remove only our root mount. Keep Tailrun isolated.
-$previous = Get-Content "$Backup\serve-status.json" -Raw | ConvertFrom-Json
-$status = Serve-Status
-if (-not $previous.Web."${hostName}:443".Handlers.'/' -and $status.Web."${hostName}:443".Handlers.'/'.Proxy -eq $appProxy) {
-  Run-Tailscale serve --bg --https=443 --set-path=/ off
-}
-Write-Host 'Previous Chats task and config restored. Tailrun remains on port 10000.'
+Write-Host 'Previous release, task and config restored.'
