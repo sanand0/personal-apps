@@ -623,6 +623,47 @@ try {
     writeFileSync(file, before);
   });
 
+  await step('search results filter by State, #tag and @tag, and sort; Queue filters come back after', async () => {
+    const before = read();
+    writeFileSync(file, before.replace(/^- Queue(\r?\n)/m, (m, nl) => m + ['  - [ ] P2: Note on subzorbles', '  - [ ] P3: Zorble one #Zed @Pat', '  - [>] P1: The zorble two #Zed', '  - [x] Zorble done @Pat'].map((l) => l + nl).join('')));
+    const sel = (label) => `document.querySelector('#toolbar select[aria-label^="${label}"]')`;
+    const pick = (label, value) => laptop.evaluate(`(() => { const s = ${sel(label)}; s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const search = (q, on = laptop) => on.evaluate(`(() => { const s = document.getElementById('search'); s.value = ${JSON.stringify(q)}; s.dispatchEvent(new Event('input')); })()`);
+    const shows = (list, label) => laptop.wait(`[...document.querySelectorAll('#content ul[data-list=current] .task .text')].map((r) => r.textContent.match(/subzorbles|one|two|done/)?.[0]).join() === '${list}'`, label);
+    await laptop.go('#/queue');
+    await laptop.wait(`document.querySelector('#content').textContent.includes('subzorbles')`, 'fixture');
+    await pick('#tag', 'Zed');
+    await search('zorble');
+    await shows('one,two,done,subzorbles', 'every state, by relevance');
+    assert.equal(await laptop.evaluate(`['Sort', 'State', '#tag', '@tag'].map((l) => document.querySelector('#toolbar select[aria-label^="' + l + '"]').value).join('|')`), 'relevance|||');
+    await pick('Sort', 'priority');
+    await shows('two,done,subzorbles,one', 'by priority');
+    await pick('State', 'open');
+    await shows('two,subzorbles,one', 'Open');
+    assert.equal(await laptop.evaluate('location.hash'), '#/queue', 'a search filter leaves the URL alone');
+    await pick('#tag', 'Zed');
+    await shows('two,one', '#tag');
+    await pick('@tag', 'Pat');
+    await shows('one', '@tag');
+    await search('zorble o');
+    await shows('one', 'filters stay while the query changes');
+    await laptop.shot('laptop-search-filters');
+    await search('');
+    await laptop.wait(`${sel('#tag')}?.value === 'Zed' && ${sel('Sort')}.value === 'manual'`, 'Queue filters are back');
+    await search('zorble');
+    await shows('one,two,done,subzorbles', 'a new search starts afresh');
+    await phone.go('#/today');
+    await search('zorble', phone);
+    await phone.wait(`document.querySelectorAll('#toolbar select').length === 4`, 'controls on the phone');
+    assert(await phone.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'no sideways scroll');
+    await phone.shot('phone-search-filters');
+    writeFileSync(file, before);
+    await laptop.wait(`!document.querySelector('#content').textContent.includes('orbles')`, 'the restored file is loaded');
+    // Another view clears the search and Queue's filters for the next steps.
+    await laptop.go('#/inbox');
+    await phone.go('#/inbox');
+  });
+
   await step('subtasks: indented subtasks, finished toggle, interleaved notes, add, reorder, promote and indent in Markdown', async () => {
     const before = read();
     const fixture = [

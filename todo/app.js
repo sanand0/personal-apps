@@ -1,6 +1,6 @@
 import { db, empty, getJSON, history as fetchHistory, onRemoteSync, postJSON, readDrafts, searchArchive, sync, waitForChange, writeDrafts } from './sync.js';
 import {
-  addDays, daysBetween, displayText, dueState, filterSort, fmtDate, inState, isDeferred, isOpen, isoDate, keyOf, matches, newId, opId,
+  addDays, byRelevance, daysBetween, displayText, dueState, filterSort, fmtDate, inState, isDeferred, isOpen, isoDate, keyOf, matches, newId, opId,
   parseMeta, project, ref, relDay, resultOf, retext, setResult, source, splitPrefix, STATES, withCaptureDate,
 } from './model.js';
 import { as, how, track } from './usage.js';
@@ -27,6 +27,10 @@ let tallEditor = false;         // on a phone: the text box fills most of the sc
 const showMore = {};
 const expandedDoneSubtasks = new Set();  // parent key -> show its completed/skipped subtasks inline in Open view
 let filters = { state: 'open', tag: '', at: '' }, sort = 'manual', query = '', archive = { q: '', items: [] };
+// Search has its own filters and sort: it starts over everything, best match first, and Queue's or Inbox's come back after it.
+const SEARCH_ALL = { state: '', tag: '', at: '', sort: 'relevance' };
+let searchBy = SEARCH_ALL;
+function clearSearch() { query = ''; $('search').value = ''; searchBy = SEARCH_ALL; }
 const registration = navigator.serviceWorker?.register('/todo/sw.js', { type: 'module' }).catch(() => null);
 if (location.protocol === 'https:') $('home-link').href = `https://${location.hostname}/`;
 const today = () => isoDate(new Date());
@@ -53,8 +57,7 @@ addEventListener('hashchange', () => {
   if (r.view === 't') return openTask(r.arg);
   track('view', { to: r.view, how: how() });
   // Choosing a view leaves search and resets the filters, unless the link names a state (#/queue?s=deferred).
-  query = '';
-  $('search').value = '';
+  clearSearch();
   filters = { state: r.params.get('s') || 'open', tag: '', at: '' };
   render();
   content.focus({ preventScroll: true });
@@ -722,8 +725,7 @@ function openNew(section, text = '', from = how(), parentItem = null, afterItem 
   }
   if (text || drafts[NEW] == null) drafts[NEW] = text;
   openKey = editingKey = selectedKey = NEW;
-  query = '';
-  $('search').value = '';
+  clearSearch();
   if (route().view !== section) history.pushState(null, '', `#/${section}`);
   persistDrafts();
   // Render now, even mid-tap (the + button's click has already landed), so the box exists to focus while the tap
@@ -1658,34 +1660,39 @@ function dropdown(label, options, value, onchange, active) {
 function toolbar(view, rows) {
   const bar = $('toolbar');
   bar.replaceChildren();
-  if (!['queue', 'inbox'].includes(view)) return;
+  if (!['queue', 'inbox', 'search'].includes(view)) return;
+  const searching = view === 'search', chosen = searching ? searchBy : { ...filters, sort };
   // Sort first and set apart: it changes only what you see, never the file.
   const sortWrap = element('label', undefined, 'sort');
   sortWrap.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4v12M3 13l3 3 3-3M14 16V4M11 7l3-3 3 3"/></svg>';
   const select = element('select');
   select.ariaLabel = 'Sort (does not change the file)';
-  for (const [value, label] of [['manual', 'Your order'], ['priority', 'Priority'], ['due', 'Date'], ['newest', 'Newest']]) {
+  for (const [value, label] of [searching ? ['relevance', 'Relevance'] : ['manual', 'Your order'], ['priority', 'Priority'], ['due', 'Date'], ['newest', 'Newest']]) {
     const o = element('option', label); o.value = value; select.append(o);
   }
-  select.value = sort;
-  select.onchange = () => { sort = select.value; track('sort', { sort, view }); ghosts.clear(); render(); };
+  select.value = chosen.sort;
+  select.onchange = () => {
+    if (searching) searchBy = { ...searchBy, sort: select.value }; else sort = select.value;
+    track('sort', { sort: select.value, view });
+    ghosts.clear(); render();
+  };
   sortWrap.append(select);
   bar.append(sortWrap, element('span', undefined, 'divider'));
   const set = (key, value) => {
-    filters = { ...filters, [key]: value };
+    if (searching) searchBy = { ...searchBy, [key]: value }; else filters = { ...filters, [key]: value };
     track('filter', { chip: key + ':' + value, on: !!value, view });
-    if (key === 'state') history.replaceState(null, '', `#/${view}${value === 'open' ? '' : '?s=' + value}`);
+    if (key === 'state' && !searching) history.replaceState(null, '', `#/${view}${value === 'open' ? '' : '?s=' + value}`);
     ghosts.clear(); render();
   };
   // Inbox never expires; finished subtasks stay under their Inbox parent, so Skipped and Completed work in Inbox too.
-  const states = view === 'inbox' ? STATES.filter(([s]) => s !== 'expired') : STATES;
-  bar.append(dropdown('State', states, filters.state, (v) => set('state', v), filters.state !== 'open'));
+  const states = searching ? [['', 'Any state'], ...STATES] : view === 'inbox' ? STATES.filter(([s]) => s !== 'expired') : STATES;
+  bar.append(dropdown('State', states, chosen.state, (v) => set('state', v), chosen.state !== (searching ? '' : 'open')));
   for (const [key, mark, of] of [['tag', '#', (i) => i.tags || []], ['at', '@', (i) => i.mentions || i.agents || []]]) {
     const n = {};
     for (const i of rows) for (const v of of(i)) n[v] = (n[v] || 0) + 1;
-    if (filters[key] && !n[filters[key]]) n[filters[key]] = 0;
+    if (chosen[key] && !n[chosen[key]]) n[chosen[key]] = 0;
     const options = Object.entries(n).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).map(([v, c]) => [v, `${mark}${v} (${c})`]);
-    bar.append(dropdown(`${mark}tag`, [['', `All ${mark}tags`], ...options], filters[key], (v) => set(key, v), !!filters[key]));
+    bar.append(dropdown(`${mark}tag`, [['', `All ${mark}tags`], ...options], chosen[key], (v) => set(key, v), !!chosen[key]));
   }
 }
 
@@ -1973,15 +1980,20 @@ function renderNotifications() {
 }
 
 function renderSearch(t) {
-  $('toolbar').replaceChildren();
   const frag = document.createDocumentFragment();
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const found = items.filter((i) => i.state !== null && matches(i, words));
+  const { state } = searchBy;
+  const pool = items.filter((i) => i.state !== null && matches(i, words) && inState(i, state, t));
+  // An unfinished task filed in the archive is not open work: only Any state shows it.
+  const archived = archive.q === query ? archive.items.filter((i) => !state || (!isOpen(i) && inState(i, state, t))) : [];
+  toolbar('search', [...pool, ...archived]);
+  const found = filterSort(byRelevance(pool, words), searchBy);
   frag.append(section(`Matches in @todo.md`, found.length));
-  frag.append(found.length || ghostsFor('search', 'current').length ? listWithGhosts(found.slice(0, 200), 'search', { list: 'current' }) : emptyNote('No current tasks match.', ''));
+  frag.append(found.length || ghostsFor('search', 'current').length ? listWithGhosts(found.slice(0, 200), 'search', { list: 'current', flat: true }) : emptyNote('No current tasks match.', ''));
   if (archive.q === query) {
-    frag.append(section('Archive', archive.items.length));
-    if (archive.items.length) frag.append(list(archive.items.slice(0, 200)));
+    const old = filterSort(byRelevance(archived, words), searchBy);
+    frag.append(section('Archive', old.length));
+    if (old.length) frag.append(list(old.slice(0, 200), { flat: true }));
   } else frag.append(element('p', 'Searching the archive…', 'empty'));
   return frag;
 }
@@ -1991,6 +2003,7 @@ function renderSearch(t) {
 let archiveTimer, searchTimer;
 $('search').addEventListener('input', () => {
   query = $('search').value.trim();
+  if (!query) clearSearch();
   render();
   clearTimeout(searchTimer);
   if (query) searchTimer = setTimeout(() => track('search', { q: query.slice(0, 80), hits: content.querySelectorAll('.task').length,
@@ -2003,7 +2016,7 @@ $('search').addEventListener('input', () => {
   }, 250);
 });
 $('search').addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { $('search').value = ''; query = ''; render(); $('search').blur(); }
+  if (e.key === 'Escape') { clearSearch(); render(); $('search').blur(); }
   if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(1); }
 });
 

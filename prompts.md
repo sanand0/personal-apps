@@ -1,5 +1,21 @@
 # Prompts
 
+## Allow filters after search in TODO, 30 Dec 2026
+
+<!--
+cd ~/code/personal-apps
+claude --model opus --effort medium
+-->
+
+Modify the todo/ app so that when I'm searching, i.e. there is text in the search bar on the top,
+I can still apply the filters such as state (Open, To do, ...), #tags, @tags, and sort (default being relevance instead of your order, but priority, date, newest).
+
+---
+
+Clean up unnecessary files, config, code, etc. Deploy, commit (including prompts.md) and push.
+
+<!-- claude --resume 9468f1c9-0ad3-4e60-a3bd-59c6d545a564 -->
+
 ## Phone data and retire Tailrun, 29 Dec 2026
 
 <!--

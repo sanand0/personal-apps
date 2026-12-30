@@ -373,7 +373,8 @@ def route(handler, todo, method, path, query):
             handler.json({'history': store.task_history(tid)})
             return True
         if method == 'GET' and path == '/todo/api/search':
-            handler.json({'items': store.search_archive(query.get('q', [''])[0])})
+            # The browser filters and ranks these before it shows 200, so it needs every match.
+            handler.json({'items': store.search_archive(query.get('q', [''])[0], limit=5000)})
             return True
         if method == 'GET' and path == '/todo/api/push/key':
             handler.json({'key': todo.vapid()['public']})

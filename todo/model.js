@@ -426,3 +426,23 @@ export function matches(item, words) {
   const hay = (item.text + ' ' + (item.body || '') + ' ' + (item.parent_text || '')).toLowerCase();
   return words.every((w) => hay.includes(w));
 }
+
+// Search order: whole words in the task's own line beat word starts, then parts of words, then matches only in its
+// details or parent. The words together as a phrase count once more. Ties keep the file's order.
+export function byRelevance(items, words) {
+  const alnum = /[\p{L}\p{N}]/u;
+  const rank = (text, w) => {
+    let best = 0;
+    for (let i = text.indexOf(w); i >= 0 && best < 3; i = text.indexOf(w, i + 1)) {
+      const starts = !alnum.test(text[i - 1] ?? ''), ends = !alnum.test(text[i + w.length] ?? '');
+      best = Math.max(best, starts ? (ends ? 3 : 2) : 1);
+    }
+    return best;
+  };
+  const terms = words.length > 1 ? [...words, words.join(' ')] : words;
+  const score = new Map(items.map((item) => {
+    const text = item.text.toLowerCase();
+    return [item, terms.reduce((sum, w) => sum + rank(text, w), 0)];
+  }));
+  return [...items].sort((a, b) => score.get(b) - score.get(a));
+}

@@ -120,6 +120,27 @@ test('an undone change still in the outbox shows as if it never happened; a quie
   assert.deepEqual(project(sent, [quiet]).map((i) => [i.state, i.section, i.done]), [[' ', 'queue', undefined]]);
 });
 
+test('search: relevance ranks the task line above its details; filters and sorts work on the result', async () => {
+  const { byRelevance, matches } = await import('../todo/model.js');
+  const all = [
+    { id: 'body', state: ' ', section: 'queue', text: 'Plan talk', body: 'about AI agents' },
+    { id: 'part', state: ' ', section: 'queue', text: 'Send email to subagents about RAIN' },
+    { id: 'start', state: 'x', section: 'done', text: 'Aim agentsmith', tags: ['Work'] },
+    { id: 'apart', state: ' ', section: 'queue', text: 'P2: Agents for AI', priority: 2, tags: ['Work'] },
+    { id: 'phrase', state: ' ', section: 'queue', text: 'P0: #AI agents demo', priority: 0 },
+  ];
+  const ids = (rows) => rows.map((i) => i.id);
+  const found = all.filter((i) => matches(i, ['ai', 'agents']));
+  assert.deepEqual(ids(byRelevance(found, ['ai', 'agents'])), ['phrase', 'apart', 'start', 'part', 'body']);
+  assert.deepEqual(ids(byRelevance(all, ['agents'])), ['apart', 'phrase', 'start', 'part', 'body']);
+  assert.deepEqual(ids(all), ['body', 'part', 'start', 'apart', 'phrase'], 'the input keeps its order');
+  const ranked = byRelevance(all, ['agents']);
+  assert.deepEqual(ids(filterSort(ranked, { sort: 'relevance' })), ids(ranked));
+  assert.deepEqual(ids(filterSort(ranked, { sort: 'priority' })), ['phrase', 'start', 'part', 'body', 'apart'], 'ties stay by relevance');
+  assert.deepEqual(ids(filterSort(ranked, { tag: 'Work', sort: 'relevance' })), ['apart', 'start']);
+  assert.equal(all.filter((i) => inState(i, '', '2026-12-30')).length, all.length, 'any state');
+});
+
 test('subtasks: projection keeps completed/skipped subtasks under parent, syncs parent changes, and indents/promotes', async () => {
   const { isDeferred, isOpen, keyOf, matches } = await import('../todo/model.js');
   const state = {
