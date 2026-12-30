@@ -46,10 +46,12 @@ async function request(url, options = {}) {
   return response;
 }
 
+// An answered operation stays in the outbox, marked acked, until pull() has the file it led to. Dropping it sooner would
+// show the old file without the change to anything that renders in between: a task just added would vanish.
 async function push(force) {
   for (let round = 0; round < 20; round++) {
     const local = await db();
-    const batch = local.outbox.slice(0, 50);
+    const batch = local.outbox.filter((op) => !op.acked).slice(0, 50);
     if (!batch.length) return;
     const response = await request(api + 'ops', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -59,11 +61,12 @@ async function push(force) {
     const byId = new Map(results.map((r) => [r.id, r]));
     await db((latest) => {
       const failed = [...latest.failed];
-      const outbox = latest.outbox.filter((op) => {
+      const outbox = latest.outbox.flatMap((op) => {
         const result = byId.get(op.id);
-        if (!result || result.status === 'retry') return true;
-        if (!['applied', 'noop'].includes(result.status)) failed.push({ op, error: result.error || result.status, time: Date.now() });
-        return false;
+        if (!result || result.status === 'retry') return [op];
+        if (['applied', 'noop'].includes(result.status)) return [{ ...op, acked: true }];
+        failed.push({ op, error: result.error || result.status, time: Date.now() });
+        return [];
       });
       const undo = latest.undo.map((u) => byId.has(u.op) ? { ...u, acked: byId.get(u.op).status } : u);
       return { ...latest, outbox, failed: failed.slice(-30), undo };
@@ -75,10 +78,8 @@ async function push(force) {
 async function pull() {
   const local = await db();
   const response = await request(api + 'state', { headers: local.etag ? { 'If-None-Match': local.etag } : {} });
-  if (response.status === 304) return false;
-  const state = await response.json();
-  await db((latest) => ({ ...latest, state, etag: response.headers.get('ETag') || '' }));
-  return true;
+  const fresh = response.status === 304 ? {} : { state: await response.json(), etag: response.headers.get('ETag') || '' };
+  await db((latest) => ({ ...latest, ...fresh, outbox: latest.outbox.filter((op) => !op.acked) }));
 }
 
 let running;

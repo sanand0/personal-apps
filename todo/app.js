@@ -442,7 +442,7 @@ function metaPills(item, t, { standalone = false, showSubToggle = false } = {}) 
       meta.append(btn);
     }
   }
-  if (item.done && route().view === 'search') meta.append(pill(`Done ${relDay(item.done, t)}`));
+  if (item.done && item.state === 'x' && !item.skip && currentView() === 'search') meta.append(pill(`Done ${relDay(item.done, t)}`));
   if (item.archive) meta.append(pill('Archive'));
   if (item.pending) meta.append(pill('Saving', 'pending', 'Saved on this device; syncing'));
   return meta;
@@ -832,6 +832,9 @@ document.addEventListener('pointerdown', () => { pointerHeld = true; }, true);
 const releasePointer = () => setTimeout(() => { pointerHeld = false; if (renderPending) { renderPending = false; render(); } }, 0);
 document.addEventListener('pointerup', releasePointer, true);
 document.addEventListener('pointercancel', releasePointer, true);
+// The click can land before that timer. The tap is over by then, so its handler must render at once: a task's text box
+// has to exist to take the focus.
+document.addEventListener('click', () => { pointerHeld = false; }, true);
 // A native <select> list takes the pointerup, so the page never sees it: without this, picking a filter with the
 // mouse would not re-render until the next click anywhere.
 document.addEventListener('change', (e) => { if (e.target instanceof HTMLSelectElement) releasePointer(); }, true);
@@ -2004,6 +2007,8 @@ let archiveTimer, searchTimer;
 $('search').addEventListener('input', () => {
   query = $('search').value.trim();
   if (!query) clearSearch();
+  // Tasks finished in the last search stay in place there, not in this one.
+  for (const [k, g] of ghosts) if (g.view === 'search') ghosts.delete(k);
   render();
   clearTimeout(searchTimer);
   if (query) searchTimer = setTimeout(() => track('search', { q: query.slice(0, 80), hits: content.querySelectorAll('.task').length,

@@ -291,6 +291,45 @@ try {
     await fileUntil((t) => !t.includes('E2E phone add'), 'delete did not reach the file');
   });
 
+  await step('phone: a tap whose click lands at once still opens the text box with the focus', async () => {
+    const row = await phone.evaluate(`'.task[data-key="' + ${firstTask}.dataset.key + '"]'`);
+    const quick = (selector) => phone.evaluate(`(() => { const e = document.querySelector('${row} ${selector}'); for (const n of ['pointerdown', 'pointerup']) e.dispatchEvent(new PointerEvent(n, { bubbles: true })); e.click(); })()`);
+    await quick('.text');
+    await phone.wait(`document.querySelector('${row}.open .title')`, 'opened');
+    await delay(300);
+    await quick('.title');
+    await delay(300);
+    assert(await phone.evaluate(`!!document.activeElement?.matches('${row} textarea.edit')`), 'the text box has no focus');
+    await phone.tap(`${row} .edit-actions .quiet`);
+    await phone.tap(`${row} .close-panel`);
+  });
+
+  await step('a saved change stays on screen while the new file is still on its way', async () => {
+    const before = read();
+    await phone.go('#/inbox');
+    await phone.reload();
+    await phone.synced();
+    // The server answers the change at once, but the file it leads to comes back slowly.
+    await phone.evaluate(`(() => { const real = window.fetch; window.fetch = async (url, options) => { if (String(url).endsWith('api/state')) await new Promise((r) => setTimeout(r, 2500)); return real(url, options); }; })()`);
+    await phone.evaluate(`document.getElementById('add').click()`);
+    await phone.wait(`document.activeElement?.matches('.task[data-key=new] textarea.edit')`, 'new task focused');
+    await phone.call('Input.insertText', { text: 'E2E slow file' });
+    await phone.tap('.task[data-key=new] .edit-actions .primary');
+    await fileUntil((t) => t.includes('E2E slow file'), 'added');
+    await delay(500);
+    const listed = `[...document.querySelectorAll('#content .task')].filter((r) => r.textContent.includes('E2E slow file'))`;
+    await phone.evaluate(`${listed}[0].querySelector('.box').click()`);
+    await delay(300);
+    assert.equal(await phone.evaluate(`${listed}.map((r) => r.dataset.state).join()`), 'x', 'the added task vanished');
+    await fileUntil((t) => /- \[x\] .*E2E slow file/.test(t), 'completed');
+    await phone.wait(`!document.getElementById('sync-status').textContent`, 'nothing left waiting');
+    assert.equal(await phone.evaluate(`${listed}.length`), 1);
+    await phone.reload();
+    writeFileSync(file, before);
+    await delay(1500);
+    await phone.go('#/queue');
+  });
+
   await step('phone: a long note grows, swipes scroll the page, and the larger box keeps focus', async () => {
     const size = (height) => phone.call('Emulation.setDeviceMetricsOverride', { width: 393, height, deviceScaleFactor: 2, mobile: true });
     const area = '.task[data-key=new] textarea.edit', toggle = '.task[data-key=new] .tall-toggle', save = '.task[data-key=new] .edit-actions .primary';
@@ -615,7 +654,7 @@ try {
     await laptop.go('#/today');
     assert(!(await has('Deferred e2e task')), 'a deferred task shows on Today');
     await laptop.go('#/queue?s=completed');
-    await laptop.wait(`document.querySelector('#content h2')?.textContent.startsWith('Completed') && [...document.querySelectorAll('#content .task')].every((r) => r.dataset.state === 'x')`, 'completed tasks by day');
+    await laptop.wait(`document.querySelector('#content h2')?.textContent.startsWith('Completed') && [...document.querySelectorAll('#content .task:not(.subtask)')].every((r) => r.dataset.state === 'x')`, 'completed tasks by day (their subtasks keep their own state)');
     await laptop.go('#/done?f=expired');
     await laptop.wait(`${sel('State')}?.value === 'expired'`, 'old Done links still work');
     await phone.go('#/queue');
@@ -625,7 +664,8 @@ try {
 
   await step('search results filter by State, #tag and @tag, and sort; Queue filters come back after', async () => {
     const before = read();
-    writeFileSync(file, before.replace(/^- Queue(\r?\n)/m, (m, nl) => m + ['  - [ ] P2: Note on subzorbles', '  - [ ] P3: Zorble one #Zed @Pat', '  - [>] P1: The zorble two #Zed', '  - [x] Zorble done @Pat'].map((l) => l + nl).join('')));
+    writeFileSync(file, before.replace(/^- Queue(\r?\n)/m, (m, nl) => m + ['  - [ ] P2: Note on subzorbles', '  - [ ] P3: Zorble one #Zed @Pat', '  - [>] P1: The zorble two #Zed'].map((l) => l + nl).join(''))
+      .replace(/^- \d{1,2} \w{3} \d{4}(\r?\n)/m, (m, nl) => `${m}  - [x] Zorble done @Pat${nl}`));
     const sel = (label) => `document.querySelector('#toolbar select[aria-label^="${label}"]')`;
     const pick = (label, value) => laptop.evaluate(`(() => { const s = ${sel(label)}; s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     const search = (q, on = laptop) => on.evaluate(`(() => { const s = document.getElementById('search'); s.value = ${JSON.stringify(q)}; s.dispatchEvent(new Event('input')); })()`);
@@ -652,6 +692,13 @@ try {
     await laptop.wait(`${sel('#tag')}?.value === 'Zed' && ${sel('Sort')}.value === 'manual'`, 'Queue filters are back');
     await search('zorble');
     await shows('one,two,done,subzorbles', 'a new search starts afresh');
+    assert.equal(await laptop.evaluate(`[...document.querySelectorAll('#content .task')].filter((r) => [...r.querySelectorAll('.pill')].some((p) => p.textContent.startsWith('Done '))).map((r) => r.dataset.state).join()`), 'x', 'a finished result says when');
+    // A task finished in one search does not follow you into the next.
+    await laptop.evaluate(`[...document.querySelectorAll('#content .task')].find((r) => r.textContent.includes('two')).querySelector('.box').click()`);
+    await laptop.wait(`document.querySelector('#content .task.ghost')`, 'finished in place');
+    await search('subzorbles');
+    await shows('subzorbles', 'only what matches the new search');
+    await laptop.synced();
     await phone.go('#/today');
     await search('zorble', phone);
     await phone.wait(`document.querySelectorAll('#toolbar select').length === 4`, 'controls on the phone');

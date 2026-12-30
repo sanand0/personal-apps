@@ -14,6 +14,10 @@ I can still apply the filters such as state (Open, To do, ...), #tags, @tags, an
 
 Clean up unnecessary files, config, code, etc. Deploy, commit (including prompts.md) and push.
 
+---
+
+Fix the existing problems you spotted. Deploy, commit, push (including prompts.md).
+
 <!-- claude --resume 9468f1c9-0ad3-4e60-a3bd-59c6d545a564 -->
 
 ## Phone data and retire Tailrun, 29 Dec 2026
