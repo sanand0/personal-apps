@@ -35,6 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from swipe_store import IMAGE_TYPES, JournalError, SwipeStore
+import flow_store
 import phone_store
 import todo_api
 
@@ -78,6 +79,7 @@ def load_config(path: str | None = None) -> dict:
     cfg.setdefault('upstreams', [])
     cfg.setdefault('todo', {})
     cfg.setdefault('phone', {})  # host: SSH name of the phone ('' turns live access off); ssh: client command
+    cfg.setdefault('flows', {})  # scripts: folder with `flow` and `phonerecordings`; uv: how to run them
     cfg.setdefault('dev', False)
     cfg.setdefault('chats_data', '~/Dropbox/Apps/chats' if cfg['host'] == 'plutonium' and not cfg['dev'] else None)
     for key in ('docs', 'www', 'cache', 'db', 'swipe'):
@@ -706,6 +708,7 @@ class Service:
         self.swipe = SwipeStore(cfg['swipe'], cfg['cache'] / 'swipe-deck.json')
         self.todo = todo_api.TodoService(cfg, self.swipe) if cfg['todo'].get('enabled', True) else None
         self.phone = phone_store.PhoneStore(cfg)
+        self.flows = flow_store.FlowStore(cfg, flow_store.notifier(self.todo))
         self.load_app()
 
     def load_app(self):
@@ -723,6 +726,7 @@ class Service:
         self.app_files = stamped(read(APP))
         self.swipe_files = stamped(read(BASE / 'swipe'))
         self.phone_files = read(BASE / 'phone')  # no service worker: it is only useful online
+        self.flow_files = read(BASE / 'flows')  # likewise
         web = ('.html', '.js', '.css', '.svg', '.png', '.webmanifest')
         self.todo_files = stamped({k: v for k, v in read(BASE / 'todo').items() if k.endswith(web) and '/' not in k})
 
@@ -828,7 +832,7 @@ def make_handler(svc: Service):
     home_host = urlsplit(cfg['home_origin']).netloc
     allowed_hosts = {urlsplit(url).netloc for url in (origin, cfg['home_origin']) if url}
     local_hosts = {f'{host}:{cfg["port"]}' for host in ('127.0.0.1', 'localhost', '[::1]')}
-    app_paths = {'chats': origin, 'swipe': origin, 'todo': origin, 'phone': origin}
+    app_paths = {'chats': origin, 'swipe': origin, 'todo': origin, 'phone': origin, 'flows': origin}
     # Launcher files on the port-443 origin: its own, plus the shared palette and fonts (nothing else from shared/).
     home_files = {'/': BASE / 'home' / 'index.html', '/home.css': BASE / 'home' / 'style.css',
                   '/home.js': BASE / 'home' / 'app.js', '/icons.svg': BASE / 'home' / 'icons.svg',
@@ -1017,7 +1021,7 @@ def make_handler(svc: Service):
                 return self.home(url)
             if path.startswith('/todo/api/agent/') and svc.todo:
                 return todo_api.route(self, svc.todo, 'GET', path, query) or self.deny(404, 'not found')
-            if path.startswith(('/chats/api/', '/swipe/api/', '/todo/api/', '/phone/api/')):
+            if path.startswith(('/chats/api/', '/swipe/api/', '/todo/api/', '/phone/api/', '/flows/api/')):
                 fetch_site = self.headers.get('Sec-Fetch-Site', 'none')
                 if (fetch_site not in ('same-origin', 'none') or
                         (self.headers.get('Origin') and not self.same_origin())):
@@ -1026,6 +1030,8 @@ def make_handler(svc: Service):
                 return self.swipe_api(path, query)
             if path.startswith('/phone/api/'):
                 return phone_store.route(self, svc.phone, path, query)
+            if path.startswith('/flows/api/'):
+                return flow_store.route(self, svc.flows, 'GET', path, query)
             if path.startswith('/todo/api/'):
                 if not svc.todo:
                     return self.deny(404, 'not found')
@@ -1054,7 +1060,7 @@ def make_handler(svc: Service):
         def home(self, url):
             path = url.path
             group = path.split('/')[1] if path.startswith('/') else ''
-            if group in ('chats', 'swipe', 'todo', 'phone') and (path == f'/{group}/api' or path.startswith(f'/{group}/api/')):
+            if group in ('chats', 'swipe', 'todo', 'phone', 'flows') and (path == f'/{group}/api' or path.startswith(f'/{group}/api/')):
                 return self.deny(404, 'not found')
             if path in ('/ai', '/ai/') and cfg['ai_origin']:
                 return self.redirect(cfg['ai_origin'] + '/', url)
@@ -1076,12 +1082,12 @@ def make_handler(svc: Service):
             if path in ('/', ''):
                 # The launcher, when configured; dev servers have none, so they open Chats.
                 return self.redirect(cfg['home_origin'].rstrip('/') + '/' if cfg['home_origin'] else '/chats/', url)
-            if path in ('/chats', '/swipe', '/todo', '/phone'):
+            if path in ('/chats', '/swipe', '/todo', '/phone', '/flows'):
                 return self.redirect(path + '/', url)
             if cfg['dev']:
                 svc.load_app()
             _, group, rel = path.split('/', 2) if path.count('/') >= 2 else ('', '', '')
-            files = {'chats': svc.app_files, 'swipe': svc.swipe_files, 'todo': svc.todo_files, 'phone': svc.phone_files,
+            files = {'chats': svc.app_files, 'swipe': svc.swipe_files, 'todo': svc.todo_files, 'phone': svc.phone_files, 'flows': svc.flow_files,
                      'shared': svc.shared_files}.get(group, {})
             rel = rel or 'index.html'
             body = files.get(rel)
@@ -1162,6 +1168,14 @@ def make_handler(svc: Service):
                 return self.device_api('POST')
             if path.startswith('/todo/api/') and svc.todo and self.headers.get('Host') != home_host:
                 return todo_api.route(self, svc.todo, 'POST', path, parse_qs(url.query)) or self.deny(404, 'not found')
+            if path.startswith('/flows/api/') and self.headers.get('Host') != home_host:
+                try:
+                    body = todo_api.body_json(self)
+                except ValueError as error:
+                    return self.deny(400, str(error))
+                if not path.startswith('/flows/api/agent/') and not self.same_origin():
+                    return self.deny(403, 'cross-origin')
+                return flow_store.route(self, svc.flows, 'POST', path, parse_qs(url.query), body)
             if self.headers.get('Host') == home_host or path not in ('/chats/api/state', '/swipe/api/events'):
                 return self.deny(404, 'not found')
             if not self.same_origin():

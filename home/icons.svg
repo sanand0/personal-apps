@@ -14,6 +14,9 @@
   <symbol id="phone" viewBox="0 0 24 24">
     <path d="M8.5 3.5h7A1.5 1.5 0 0 1 17 5v14a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 19V5a1.5 1.5 0 0 1 1.5-1.5ZM11 17.5h2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
   </symbol>
+  <symbol id="flows" viewBox="0 0 24 24">
+    <path d="M13 3 5.5 13.5h5L10 21l8-11h-5.5L13 3Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+  </symbol>
   <symbol id="ai" viewBox="0 0 24 24">
     <path d="M11 4c.8 5 2.2 6.4 7 7.2-4.8.8-6.2 2.2-7 7.2-.8-5-2.2-6.4-7-7.2C8.8 10.4 10.2 9 11 4Zm7.5 11.5v5M16 18h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
   </symbol>

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4efe4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#16181b" media="(prefers-color-scheme: dark)">
+  <meta name="description" content="Transcribe phone recordings and run commands on Plutonium or Graphene">
+  <script src="/shared/theme.js"></script>
+  <title>Flows</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/shared/theme.css">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Flows</h1>
+    <p id="status" role="status">Opening…</p>
+    <button type="button" id="theme" class="quiet" title="Theme" aria-label="Theme">◐</button>
+    <a class="quiet" href="/" title="All apps" aria-label="All apps"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M1 1h6v6H1zm8 0h6v6H9zM1 9h6v6H1zm8 0h6v6H9z"/></svg></a>
+  </header>
+  <fieldset id="hosts">
+    <legend>Run on</legend>
+    <label><input type="radio" name="host" value="plutonium"><span>Plutonium <small id="host-plutonium"></small></span></label>
+    <label><input type="radio" name="host" value="graphene"><span>Graphene <small id="host-graphene"></small></span></label>
+  </fieldset>
+  <main>
+    <section aria-labelledby="recordings-title">
+      <header><h2 id="recordings-title">On your phone</h2><button type="button" id="refresh" class="quiet" title="Check the phone again (R)" aria-label="Check the phone again">↻</button></header>
+      <div id="recordings"></div>
+    </section>
+    <section aria-labelledby="commands-title">
+      <header><h2 id="commands-title">Commands</h2></header>
+      <div id="commands"></div>
+    </section>
+    <section aria-labelledby="jobs-title">
+      <header><h2 id="jobs-title">Recent</h2></header>
+      <div id="jobs"></div>
+    </section>
+  </main>
+  <dialog id="picker" closedby="any" aria-labelledby="picker-title">
+    <form method="dialog" id="picker-form"></form>
+  </dialog>
+</body>
+</html>

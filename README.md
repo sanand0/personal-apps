@@ -1,6 +1,6 @@
 # Personal Apps
 
-Private tools on Plutonium. Chats reads and plays AI conversations. Swipe records decisions from a deck you can use offline. Phone shows what is on the Android phone and whether its data is current. TODO manages `~/Dropbox/notes/@todo.md` from the phone and lets agents work its queue.
+Private tools on Plutonium. Chats reads and plays AI conversations. Swipe records decisions from a deck you can use offline. Phone shows what is on the Android phone and whether its data is current. Flows transcribes phone recordings and runs commands on either laptop. TODO manages `~/Dropbox/notes/@todo.md` from the phone and lets agents work its queue.
 
 | URL | Service |
 | --- | --- |
@@ -10,13 +10,14 @@ Private tools on Plutonium. Chats reads and plays AI conversations. Swipe record
 | [TODO](https://plutonium.tail87dc61.ts.net:8443/todo/) | Tasks, reminders, habits, checklists and agent work on @todo.md |
 | [Swipe](https://plutonium.tail87dc61.ts.net:8443/swipe/) | Decide, comment and review |
 | [Phone](https://plutonium.tail87dc61.ts.net:8443/phone/) | Phone notifications, calls, SMS, files, app use and sync status |
+| [Flows](https://plutonium.tail87dc61.ts.net:8443/flows/) | Transcribe phone recordings and run commands on Plutonium or Graphene |
 | [AI](https://plutonium.tail87dc61.ts.net/ai) | Local models: redirects to llama-server on port 9931 |
 
 The existing loopback Python server on Plutonium port 8768 handles the launcher and apps. It selects the route by the exact Host forwarded by Tailscale. Port 443 serves the launcher and redirects, and direct mounts such as `/~/` take precedence. Both app UIs and data APIs live on 8443. Tailscale Serve stays tailnet-only.
 
 ## Edit the launcher
 
-Edit the JSON inside the `shortcuts` element in [home/index.html](home/index.html), then `just deploy`. Reorder groups and shortcuts by moving their JSON entries. Each shortcut needs `name` and `url`. Optional `icon` values are `chats`, `todo`, `swipe`, `folder`, `ai` and `phone`. A group with icons or descriptions uses cards. URLs can be relative paths or full HTTP(S) URLs.
+Edit the JSON inside the `shortcuts` element in [home/index.html](home/index.html), then `just deploy`. Reorder groups and shortcuts by moving their JSON entries. Each shortcut needs `name` and `url`. Optional `icon` values are `chats`, `todo`, `swipe`, `folder`, `ai`, `phone` and `flows`. A group with icons or descriptions uses cards. URLs can be relative paths or full HTTP(S) URLs.
 
 The launcher's origin also serves the file viewer (`home/view.*`): `/view?f=/~/path#L10-L20` shows a text file from the `/~/` mount with line numbers, light syntax colour and highlighted lines (click a number to link it, Shift+click for a range). It sits on the mount's own origin, so it fetches files without CORS, and refuses anything outside `/~/`.
 
@@ -103,6 +104,17 @@ Two sources feed it. **Live** is one SSH session to Termux on the phone (about 1
 - WhatsApp files come from the 3-hourly inventory, since walking that folder takes 6 s. WhatsApp chats aren't in here.
 - Files open only if they are on the current list. Images, video and audio show in the page; everything else downloads.
 - Settings: `phone` in the server's config, with `host` (SSH name, default `termux-phone`; `""` turns live access off) and `ssh` (client command). There is no service worker, since the page is only useful online.
+
+## Flows
+
+Starts entries of the command palette (`~/code/scripts/rofi/rofi-commands.tsv`) from any device. **On your phone** lists its recordings: name one and Transcribe. **Commands** runs the rest. **Recent** shows each job's outcome and log for 14 days. A finished job sends a notification to the devices that accept TODO's.
+
+- **To add a command**, add a row to the palette. Host `*` offers it on both laptops. A row for `graphene` appears when Graphene is chosen, unless its mode is `terminal`, since it would need that laptop's screen. No deploy is needed.
+- **Plutonium** runs its jobs as child processes, so a deploy or restart cuts them short. Run them again: `call` and `phonerecordings` resume.
+- **Graphene** asks for its jobs, through `flow work` (the `flow-work.service` in `~/code/scripts/services`). This server needs no login there, and jobs wait while it sleeps. It holds each request for 50 seconds, so a job starts within a second or two.
+- Only rows in the palette can run, and only the page itself can start one. The same job can't be started twice while it is running or waiting.
+- Without this server, each laptop runs the same commands with `flow run` or Ctrl+Alt+J.
+- Settings: `flows` in the server's config, with `scripts` (default `~/code/scripts`) and `uv`. Jobs are in `~/.cache/ai-chat-viewer/flows/`.
 
 ## Chats
 

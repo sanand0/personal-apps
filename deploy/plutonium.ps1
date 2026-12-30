@@ -138,6 +138,9 @@ if ($Mode -eq 'Stage') {
     Probe $stagePort $appHost '/phone/api/live' 200
     Probe $stagePort $appHost '/phone/api/files' 200
     Probe $stagePort $hostName '/phone/api/live' 404
+    Probe $stagePort $appHost '/flows/' 200
+    Probe $stagePort $appHost '/flows/api/state' 200
+    Probe $stagePort $hostName '/flows/api/state' 404
     # A real Windows write on the copy: add to Inbox, then check the file and the journal.
     $before = [IO.File]::ReadAllBytes("$tmp\notes\@todo.md").Length
     $op = @{ops=@(@{id='stage-add'; type='add'; time=(Get-Date).ToString('o'); new=@{text='Staging write check'; section='inbox'}})}
@@ -211,6 +214,7 @@ if ($Mode -eq 'Install') {
     Probe $port $appHost '/swipe/api/deck' 200
     Probe $port $appHost '/todo/api/state' 200
     Probe $port $appHost '/phone/api/sync' 200
+    Probe $port $appHost '/flows/api/state' 200
     Probe $port $hostName '/' 200
     Write-Host 'Application installed.'
     # Keep the newest five rollback points; older releases predate journal changes they cannot replay anyway.

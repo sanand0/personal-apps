@@ -1255,3 +1255,9 @@ The convention for Remind and Due can remain the same.
 We might need to update pending-actions.md accordingly.
 
 [Claude Duet task](https://claude.ai/duet?pane=tasks&task=u84c75275ea65a71899d9b334ff62dcfe)
+
+## Flows, 30 Dec 2026
+
+<!-- Claude chat. The earlier prompts are in ~/code/scripts/prompts/flow.md -->
+
+Yes, fix the comparison in call, merge the flow into main, push into GitHub, proceed with the two-way page. graphene (LocalMCP2) is available for about 10-15 minutes.

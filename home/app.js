@@ -2,7 +2,7 @@ import { deviceName, initializeDevice, openDeviceNameDialog } from '/shared/devi
 
 const config = document.getElementById('shortcuts');
 const groups = document.getElementById('groups');
-const icons = new Set(['chats', 'todo', 'swipe', 'folder', 'ai', 'phone']);
+const icons = new Set(['chats', 'todo', 'swipe', 'folder', 'ai', 'phone', 'flows']);
 const ns = 'http://www.w3.org/2000/svg';
 
 function shortcut(item) {
