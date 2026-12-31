@@ -1,5 +1,33 @@
 # Prompts
 
+## Mobile workflow app design, 31 Dec 2026
+
+<!-- Mobile workflow app design: https://claude.ai/chat/eb792f7a-600c-3aba-97b4-c00b3327adb2 # synced #0004 -->
+
+I'd like to build a simple, really lightweight mobile application that does the following. I have a bunch of recordings that I save in my recordings folder or screen recorder folder. I would like these to be transcribed in line with my workflow in ~/code/scripts on Plutonium. In other words, these files would need to be transferred to Plutonium or Graphene, and I want to be able to switch, but Plutonium would be the default, and get transcribed through this workflow and be saved in the respective locations. This is one of the functionalities of the application. We may have a few others like archiving the photos, etc. But the core theme of the application would be to allow me to very easily initiate workflows that capture data on mobile or are based on data that is available on mobile, and apply the processes which may be transformation, like transcribing or archiving in the right locations or summarizing, etc. So that's a generic design, but I want a really lightweight, extensible application that I can constantly iterate on. How do you suggest I go about this? Feel free to use Plutonium to understand my architecture and the current phone, which you should probably be able to SSH into, and test things out as required, and let me know.
+
+---
+
+I would also like to be able to initiate flows that I currently initiate via Ctrl+Alt+J on rofi-picker. Maybe not all, but at least meetcall, accept-invites, and a few others.
+
+I would also like to reuse what is currently in scripts/ rather than create new phoneflows/ unless required - or at least keep things minimal. Same command across systems is nice.
+
+If I'm running it on graphene, it should not depend on plutonium. If I'm running it locally on plutonium, it should not run on graphene. Only if I'm running through a web interface, either via my phone or graphene or even plutonium, should it depend on the personal apps on plutonium.
+
+I will need an interface to name it.
+
+I would also like safe two-way sync for specific folders like ~/Documents/calls
+
+Factor that in as well. Is this possible? Test what you need and let me know how you'd go about it.
+
+---
+
+Yes, proceed with that first. Graphene isn't available right now, but take it as far as you can on plutonium and test it out.
+
+---
+
+Yes, fix the comparison in call, merge the flow into main, push into GitHub, proceed with the two-way page. graphene (LocalMCP2) is available for about 10-15 minutes.
+
 ## Allow filters after search in TODO, 30 Dec 2026
 
 <!--
